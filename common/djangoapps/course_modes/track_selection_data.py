@@ -12,7 +12,7 @@ from urllib.parse import urlencode
 
 from babel.numbers import get_currency_symbol
 from django.urls import reverse
-from django.utils.translation import get_language
+from django.utils.translation import get_language, gettext as _
 from opaque_keys.edx.keys import CourseKey
 from openedx_filters.learning.filters import CourseModePriceRequested
 
@@ -278,7 +278,7 @@ def get_track_selection_page_data(
 
     if not request.user.has_perm(ENROLL_IN_COURSE, course):
         return {
-            "error": "Enrollment is closed",
+            "error": _("Enrollment is closed"),
             "course_id": course_id,
         }
 
@@ -393,13 +393,13 @@ def submit_track_selection_choice(
     course = load_course_for_track_selection(course_key)
 
     if course is None or not user.has_perm(ENROLL_IN_COURSE, course):
-        return TrackSelectionSubmissionError(error="Enrollment is closed")
+        return TrackSelectionSubmissionError(error=_("Enrollment is closed"))
 
     allowed_modes = CourseMode.modes_for_course_dict(course_key)
     requested_mode = mode
 
     if requested_mode not in allowed_modes:
-        return TrackSelectionSubmissionError(error="Enrollment mode not supported")
+        return TrackSelectionSubmissionError(error=_("Enrollment mode not supported"))
 
     if requested_mode == CourseMode.AUDIT:
         CourseEnrollment.enroll(request.user, course_key, CourseMode.AUDIT)
@@ -417,12 +417,12 @@ def submit_track_selection_choice(
                 rounding=decimal.ROUND_DOWN,
             )
         except decimal.InvalidOperation:
-            return TrackSelectionSubmissionError(error="Invalid amount selected.")
+            return TrackSelectionSubmissionError(error=_("Invalid amount selected."))
 
         mode_info = allowed_modes[requested_mode]
         if amount_value < mode_info.min_price:
             return TrackSelectionSubmissionError(
-                error="No selected price or selected price is too low."
+                error=_("No selected price or selected price is too low.")
             )
 
         donation_for_course = request.session.get("donation_for_course", {})
@@ -432,4 +432,4 @@ def submit_track_selection_choice(
         verify_url = IDVerificationService.get_verify_location(course_id=course_key)
         return TrackSelectionRedirect(url=verify_url)
 
-    return TrackSelectionSubmissionError(error="Enrollment mode not supported")
+    return TrackSelectionSubmissionError(error=_("Enrollment mode not supported"))

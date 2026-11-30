@@ -247,6 +247,17 @@ class TrackSelectionTestViews(ModuleStoreTestCase, APITestCase):
         assert response.status_code == 400
         assert response.data["error"] == "Enrollment mode not supported"
 
+    @ddt.data(
+        ({"mode": "unsupported"}, "Énröllmént mödé nöt süppörtéd"),
+        ({"mode": CourseMode.VERIFIED, "contribution": "abc"}, "Ìnvälïd ämöünt séléçtéd."),
+    )
+    @ddt.unpack
+    def test_post_error_is_in_the_learner_language(self, payload, translated_error):
+        # "eo" is the dummy language: its translation of each string starts with accented letters.
+        response = self.client.post(self.url, payload, format="json", HTTP_ACCEPT_LANGUAGE="eo")
+        assert response.status_code == 400
+        assert response.data["error"].startswith(translated_error)
+
     @override_settings(
         OPEN_EDX_FILTERS_CONFIG={
             "org.openedx.learning.course_mode.track_selection.api.rendered.started.v1": {
