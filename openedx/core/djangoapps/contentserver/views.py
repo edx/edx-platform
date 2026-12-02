@@ -8,6 +8,7 @@ have 3 views as entry points.
 import datetime
 import logging
 
+from django.conf import settings
 from django.http import (
     HttpResponse,
     HttpResponseBadRequest,
@@ -196,17 +197,27 @@ def process_request(request):
         response['Content-Type'] = content.content_type
         response['X-Frame-Options'] = 'ALLOW'
 
-        # Serve every course asset under a Content-Security-Policy sandbox.
+        # Serve course assets under a Content-Security-Policy sandbox.
         # ``sandbox`` is a document directive: it only takes effect when the asset
         # is loaded as a document -- a top-level navigation to the asset URL, or an
         # <iframe>/<object>/<embed> -- which are exactly the contexts where an
         # uploaded HTML or SVG file would otherwise execute script in the Studio/LMS
-        # origin. There the asset is placed in an opaque origin with scripting
-        # disabled, so it cannot script against the session. The
+        # origin. There the asset is placed in an opaque origin, so it cannot read
+        # the session, the CSRF cookie, or the parent page. See
+        # ``asset_sandbox_policy`` for which types are exempt and why. The
         # ``course_assets.allow_unsafe_asset_rendering`` flag disables this
         # per-course for content that must be migrated first.
+        sandbox_policy = None
         if not ALLOW_UNSAFE_ASSET_RENDERING.is_enabled(safe_course_key):
-            response['Content-Security-Policy'] = 'sandbox'
+            sandbox_policy = asset_sandbox_policy(content.content_type)
+            # The stored Content-Type is whatever the uploader sent, so never let the
+            # browser second-guess it (e.g. sniff a mislabelled file as HTML). This is
+            # behind the same flag because it also stops a mislabelled .js/.css asset
+            # (e.g. stored as text/plain) from loading via <script>/<link>.
+            response['X-Content-Type-Options'] = 'nosniff'
+        if sandbox_policy:
+            response['Content-Security-Policy'] = sandbox_policy
+        set_custom_attribute('contentserver.csp_sandboxed', bool(sandbox_policy))
 
         # Set any caching headers, and do any response cleanup needed.  Based on how much
         # middleware we have in place, there's no easy way to use the built-in Django
@@ -322,6 +333,48 @@ COURSE_CODE_LIBRARY_DOWNLOAD_ALLOWED = CourseWaffleFlag(
 ALLOW_UNSAFE_ASSET_RENDERING = CourseWaffleFlag(
     'course_assets.allow_unsafe_asset_rendering', module_name=__name__,
 )
+
+# .. setting_name: COURSE_ASSET_SANDBOX_POLICY
+# .. setting_default: 'sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox
+#   allow-modals allow-downloads'
+# .. setting_description: Content-Security-Policy sent on course assets that are not in
+#   COURSE_ASSET_SANDBOX_EXEMPT_TYPES. It must start with ``sandbox`` and must never include
+#   ``allow-same-origin``: the opaque origin is what stops an uploaded file from using the
+#   viewer's Studio/LMS session (GHSA-c6xg-fh3c-vvhh). Scripts may run, so interactive HTML
+#   (simulations, JSInput problems in JSChannel mode) keeps working; a bare ``sandbox`` is
+#   stricter and also blocks those.
+DEFAULT_ASSET_SANDBOX_POLICY = (
+    'sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox '
+    'allow-modals allow-downloads'
+)
+
+# .. setting_name: COURSE_ASSET_SANDBOX_EXEMPT_TYPES
+# .. setting_default: application/pdf plus raster image, audio, video and font types
+# .. setting_description: Content types served without the sandbox policy. This is an
+#   allowlist, because the type is uploader-controlled: anything not listed (HTML, SVG, XML,
+#   empty, unknown, or creatively spelled types) stays sandboxed. PDF is exempt because
+#   Chrome's PDF viewer refuses to render a sandboxed PDF document, which broke tens of
+#   thousands of course PDF links and embeds when the sandbox was first applied to all types.
+DEFAULT_ASSET_SANDBOX_EXEMPT_TYPES = frozenset({
+    'application/pdf', 'application/x-pdf',
+    'image/png', 'image/jpeg', 'image/pjpeg', 'image/gif', 'image/webp', 'image/avif', 'image/bmp',
+    'image/x-icon', 'image/vnd.microsoft.icon', 'image/tiff',
+    'audio/mpeg', 'audio/mp3', 'audio/mp4', 'audio/x-m4a', 'audio/wav', 'audio/x-wav', 'audio/ogg', 'audio/webm',
+    'video/mp4', 'video/webm', 'video/ogg', 'video/quicktime',
+    'font/woff', 'font/woff2', 'font/ttf', 'font/otf', 'application/font-woff',
+})
+
+
+def asset_sandbox_policy(content_type):
+    """
+    Return the Content-Security-Policy value to send for an asset of ``content_type``,
+    or None if the type is exempt from sandboxing.
+    """
+    exempt = getattr(settings, 'COURSE_ASSET_SANDBOX_EXEMPT_TYPES', DEFAULT_ASSET_SANDBOX_EXEMPT_TYPES)
+    normalized = (content_type or '').split(';', 1)[0].strip().lower()
+    if normalized in exempt:
+        return None
+    return getattr(settings, 'COURSE_ASSET_SANDBOX_POLICY', DEFAULT_ASSET_SANDBOX_POLICY)
 
 
 def is_user_authorized(request, content, location):
