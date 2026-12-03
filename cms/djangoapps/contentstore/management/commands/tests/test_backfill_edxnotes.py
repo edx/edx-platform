@@ -3,9 +3,11 @@ Tests for the `backfill_edxnotes` Studio (cms) management command.
 """
 from unittest import mock
 
-from django.core.management import call_command
+import pytest
+from django.core.management import CommandError, call_command
 from django.test import override_settings
 from xmodule.modulestore import ModuleStoreEnum
+from xmodule.modulestore.mixed import MixedModuleStore
 from xmodule.modulestore.tests.django_utils import ModuleStoreTestCase
 from xmodule.modulestore.tests.factories import CourseFactory
 from xmodule.tabs import CourseTab, CourseTabList
@@ -164,3 +166,37 @@ class BackfillEdxNotesTest(ModuleStoreTestCase):
 
         updated = [self._reload(c).fields['edxnotes'].is_set_on(self._reload(c)) for c in courses]
         assert updated == [False, True, False]
+
+    def test_error_on_one_course_fails_the_command_after_processing_the_rest(self):
+        """
+        One broken course must not stop the others, but the command must exit non-zero at the
+        end so a job runner (GitHub Actions) shows the run as failed instead of green.
+        """
+        healthy = self._make_untouched_course()
+        missing_key = 'course-v1:NoSuch+Course+Run'
+
+        with mock.patch(LOGGER) as mock_logger:
+            with pytest.raises(CommandError, match='1 course'):
+                call_command('backfill_edxnotes', '--course-key', missing_key, '--course-key', str(healthy.id))
+
+        assert self._has_notes_tab(self._reload(healthy))
+        mock_logger.info.assert_any_call(
+            'backfill_edxnotes: done. updated=1 skipped_explicitly_set=0 errors=1'
+        )
+        assert missing_key in mock_logger.error.call_args.args[0]
+
+    def test_dry_run_with_errors_fails_the_command(self):
+        with pytest.raises(CommandError, match=r'\[DRY RUN\].*1 course'):
+            call_command('backfill_edxnotes', '--dry-run', '--course-key', 'course-v1:NoSuch+Course+Run')
+
+    def test_does_not_load_course_summaries(self):
+        """
+        get_course_summaries() loads every course structure in one Mongo query, which timed
+        out on prod. The command must list courses from the course index instead.
+        """
+        course = self._make_untouched_course()
+
+        with mock.patch.object(MixedModuleStore, 'get_course_summaries', side_effect=AssertionError('not used')):
+            call_command('backfill_edxnotes')
+
+        assert self._has_notes_tab(self._reload(course))

@@ -17,8 +17,11 @@ This should be invoked from the Studio process:
     python manage.py cms backfill_edxnotes --course-key course-v1:edX+DemoX+Demo_Course
     python manage.py cms backfill_edxnotes --start-index 0 --count 500
 
-Note: errors on single courses are logged and do not stop the run. Search the logs for
-"backfill_edxnotes" to see the summary.
+Note: an error on one course is logged and the run carries on with the other courses.
+If any course had an error, the command exits non-zero at the end (after the summary), so
+a job runner shows the run as failed. Search the logs for "backfill_edxnotes" to see the
+summary and the list of courses that had errors. Running the command again only retries
+the courses that were not updated.
 """
 import logging
 
@@ -26,6 +29,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from opaque_keys import InvalidKeyError
 from opaque_keys.edx.keys import CourseKey
+from opaque_keys.edx.locator import CourseLocator
 from xmodule.modulestore import ModuleStoreEnum
 from xmodule.modulestore.django import modulestore
 from xmodule.tabs import CourseTab, CourseTabList
@@ -134,6 +138,36 @@ class Command(BaseCommand):
         if errored:
             error_list = '\n'.join(f' - {key}' for key in errored)
             logger.error(f'{prefix}backfill_edxnotes: these courses had errors and were not updated:\n{error_list}')
+            # Exit non-zero so a job runner (e.g. GitHub Actions) shows the run as failed
+            # instead of green. Every course has already been processed at this point.
+            raise CommandError(
+                f'{prefix}backfill_edxnotes: {len(errored)} course(s) had errors, see the log above.'
+            )
+
+    @staticmethod
+    def _all_course_keys():
+        """
+        Return the keys of all courses in the split modulestore.
+
+        Reads only the course index (org, course, run), not the course structures.
+        ``get_course_summaries()`` asks Mongo for every course structure in a single query,
+        which can time out on a site with many courses. The course itself is loaded later,
+        one at a time, in ``handle``.
+
+        The split modulestore is the source of truth here, on purpose:
+        - ``CourseOverview.get_all_course_keys()`` can hold rows for deleted courses (they
+          would be reported as errors and make every run fail) and can miss courses that
+          have no overview row yet.
+        - Old Mongo courses are left out: the old Mongo store's ``update_item`` raises
+          ``NotImplementedError``, so this command could not save them anyway.
+        ``_get_modulestore_by_type`` is meant for tests and migration scripts; this one-off
+        backfill is such a script.
+        """
+        split_store = modulestore()._get_modulestore_by_type(  # pylint: disable=protected-access
+            ModuleStoreEnum.Type.split
+        )
+        course_indexes = split_store.find_matching_course_indexes(branch=ModuleStoreEnum.BranchName.draft)
+        return [CourseLocator(index['org'], index['course'], index['run']) for index in course_indexes]
 
     def _get_course_keys(self, options):
         """
@@ -145,7 +179,7 @@ class Command(BaseCommand):
             except InvalidKeyError as err:
                 raise CommandError(f'Invalid course key: {err}') from err
         else:
-            course_keys = [summary.id for summary in modulestore().get_course_summaries()]
+            course_keys = self._all_course_keys()
 
         if options['orgs']:
             orgs = {org.lower() for org in options['orgs']}
