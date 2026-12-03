@@ -200,3 +200,16 @@ class BackfillEdxNotesTest(ModuleStoreTestCase):
             call_command('backfill_edxnotes')
 
         assert self._has_notes_tab(self._reload(course))
+
+    def test_request_cache_does_not_keep_loaded_courses(self):
+        """
+        The split modulestore caches every loaded course in the request cache. A management
+        command is one long request, so the command must clear it after each course, or the
+        process grows until the pod kills it (exit 137).
+        """
+        self._make_untouched_course()
+        self._make_manual_course(enabled=False)
+
+        call_command('backfill_edxnotes', '--dry-run')
+
+        assert not self.store.request_cache.data.get('course_cache')
