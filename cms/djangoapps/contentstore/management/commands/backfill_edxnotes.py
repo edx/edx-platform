@@ -27,6 +27,7 @@ import logging
 
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
+from edx_django_utils.cache import RequestCache
 from opaque_keys import InvalidKeyError
 from opaque_keys.edx.keys import CourseKey
 from opaque_keys.edx.locator import CourseLocator
@@ -129,6 +130,13 @@ class Command(BaseCommand):
             except Exception:  # pylint: disable=broad-except
                 logger.exception(f'{prefix}backfill_edxnotes: error while processing {course_key}.')
                 errored.append(course_key)
+            finally:
+                # The split modulestore keeps every course it loads in the request cache
+                # ('course_cache'). A management command is one long "request", so without
+                # this the process grows with every course until the pod kills it
+                # (exit 137 on stage after ~4.4k updates, and on the prod dry run).
+                # Celery tasks clear it the same way (openedx/core/djangoapps/util/signals.py).
+                RequestCache.clear_all_namespaces()
 
         logger.info(
             f'{prefix}backfill_edxnotes: done. '
