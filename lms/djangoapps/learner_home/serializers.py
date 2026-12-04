@@ -322,6 +322,7 @@ class CertificateSerializer(serializers.Serializer):
     requires_context = True
 
     availableDate = serializers.SerializerMethodField()
+    issuedDate = serializers.SerializerMethodField()
     isRestricted = serializers.SerializerMethodField()
     isEarned = serializers.SerializerMethodField()
     isDownloadable = serializers.SerializerMethodField()
@@ -350,6 +351,13 @@ class CertificateSerializer(serializers.Serializer):
             available_date = course_overview.end
 
         return serializers.DateTimeField().to_representation(available_date)
+
+    def get_issuedDate(self, enrollment):
+        """Issued date comes from the generated certificate created date"""
+        issued_date = self.get_cert_info(enrollment).get("created_date")
+        if issued_date is None:
+            return None
+        return serializers.DateTimeField().to_representation(issued_date)
 
     def get_isRestricted(self, enrollment):
         """Cert is considered restricted based on certificate status"""

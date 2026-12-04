@@ -728,6 +728,7 @@ class TestDashboardView(BaseTestDashboardView):
             "can_unenroll": True,
             "show_cert_web_view": True,
             "cert_web_view_url": random_url(),
+            "created_date": timezone.now().replace(microsecond=0),
         }
         mock_get_cert_info.return_value = mock_cert_info
 
@@ -742,6 +743,7 @@ class TestDashboardView(BaseTestDashboardView):
             response_data["courses"][0]["certificate"],
             {
                 "availableDate": mock_enrollment.course.certificate_available_date,
+                "issuedDate": mock_cert_info["created_date"].strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "isRestricted": False,
                 "isEarned": True,
                 "isDownloadable": True,
@@ -774,6 +776,7 @@ class TestDashboardView(BaseTestDashboardView):
 
         empty_cert_data = {
             "availableDate": None,
+            "issuedDate": None,
             "isRestricted": False,
             "isEarned": False,
             "isDownloadable": False,
