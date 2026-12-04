@@ -556,9 +556,10 @@ def _cert_info(user, enrollment, cert_status):  # lint-amnesty, pylint: disable=
         'mode': cert_status.get('mode', None),
         'linked_in_url': None,
         'can_unenroll': status not in DISABLE_UNENROLL_CERT_STATES,
+        'created_date': cert_status.get('created_date'),
     }
 
-    if cert_status.get('certificate_blocked_due_to_proctoring'):
+    if cert_status.get("certificate_blocked_due_to_proctoring"):
         # Keep the certificate visible in the dashboard, but remove every
         # certificate action until the current proctoring result permits it.
         status_dict.update({

@@ -596,6 +596,7 @@ class TestCertificateSerializer(LearnerDashboardBaseTest):
                 course.id: {
                     "cert_web_view_url": random_url(),
                     "status": "downloadable",
+                    "created_date": datetime(2026, 3, 4, 19, 39, 19, tzinfo=timezone.utc),
                     "show_cert_web_view": True,
                 }
             }
@@ -627,6 +628,7 @@ class TestCertificateSerializer(LearnerDashboardBaseTest):
             output_data,
             {
                 "availableDate": datetime_to_django_format(available_date),
+                "issuedDate": "2026-03-04T19:39:19Z",
                 "isRestricted": False,
                 "isEarned": True,
                 "isDownloadable": True,
@@ -768,6 +770,30 @@ class TestCertificateSerializer(LearnerDashboardBaseTest):
             output_data["certPreviewUrl"],
             cert_web_view_url if show_cert_web_view else None,
         )
+
+    def test_issued_date_without_certificate(self):
+        """A missing certificate status returns an issuedDate of None."""
+        input_data = self.create_test_enrollment(course_mode=CourseMode.VERIFIED)
+        output_data = CertificateSerializer(input_data, context={"cert_statuses": {}}).data
+
+        self.assertIsNone(output_data["issuedDate"])
+
+    def test_issued_date_uses_certificate_created_date(self):
+        """issuedDate is formatted from GeneratedCertificate.created_date."""
+        input_data = self.create_test_enrollment(course_mode=CourseMode.VERIFIED)
+        issued_date = datetime(2026, 3, 4, 19, 39, 19, tzinfo=timezone.utc)
+        input_context = {
+            "cert_statuses": {
+                input_data.course.id: {
+                    "status": "downloadable",
+                    "created_date": issued_date,
+                }
+            }
+        }
+
+        output_data = CertificateSerializer(input_data, context=input_context).data
+
+        self.assertEqual(output_data["issuedDate"], "2026-03-04T19:39:19Z")
 
 
 @ddt.ddt
@@ -1127,7 +1153,7 @@ class TestUnfulfilledEntitlementSerializer(LearnerDashboardBaseTest):
     def test_static_enrollment_data(self):
         """
         For an unfulfilled entitlement's "enrollment" data, we're returning a static dict.
-        This test is to ensure that that dict has the same keys as returned by the LearnerEnrollmentSerializer
+        This test is to ensure that dict has the same keys as returned by the LearnerEnrollmentSerializer
         """
         output_data = TestEnrollmentSerializer().serialize_test_enrollment()
         expected_keys = (

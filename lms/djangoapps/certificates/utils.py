@@ -214,6 +214,7 @@ def certificate_status(generated_certificate):
             'status': generated_certificate.status,
             'mode': generated_certificate.mode,
             'uuid': generated_certificate.verify_uuid,
+            'created_date': generated_certificate.created_date,
         }
         if generated_certificate.grade:
             cert_status['grade'] = generated_certificate.grade
