@@ -388,6 +388,62 @@ class ContentStoreToyCourseTest(SharedModuleStoreTestCase):
         """
         resp = self.client.get(self.url_unlocked)
         assert resp.status_code == 200
+        assert resp['Content-Security-Policy'] == views.DEFAULT_ASSET_SANDBOX_POLICY
+        assert resp['X-Content-Type-Options'] == 'nosniff'
+
+    def _save_asset(self, name, content_type, data=b'<html><script>alert(1)</script></html>'):
+        """Store an unlocked asset with the given (uploader-controlled) content type; return its URL."""
+        asset_key = self.course_key.make_asset_key('asset', name)
+        contentstore().save(StaticContent(asset_key, name, content_type, data))
+        return '/' + str(asset_key)
+
+    @ddt.data(
+        ('page.html', 'text/html'),
+        ('page2.html', 'TEXT/HTML; charset=utf-8'),
+        ('page.xhtml', 'application/xhtml+xml'),
+        ('drawing.svg', 'image/svg+xml'),
+        ('feed.xml', 'application/xml'),
+        ('style.xsl', 'text/xsl'),
+        ('mystery.bin', ''),
+        ('typo.png', 'imag/png'),
+    )
+    @ddt.unpack
+    def test_active_content_types_are_sandboxed(self, name, content_type):
+        """
+        Anything not on the exempt allowlist is sandboxed, including case and parameter
+        variants and empty/unknown types, since the stored type is uploader-controlled.
+        The policy never grants same-origin access.
+        """
+        resp = self.client.get(self._save_asset(name, content_type))
+        assert resp.status_code == 200
+        policy = resp['Content-Security-Policy']
+        assert policy.startswith('sandbox')
+        assert 'allow-same-origin' not in policy
+        assert resp['X-Content-Type-Options'] == 'nosniff'
+
+    @ddt.data(
+        ('handout.pdf', 'application/pdf'),
+        ('photo.png', 'image/png'),
+        ('photo.jpg', 'image/jpeg'),
+        ('lecture.mp3', 'audio/mpeg'),
+        ('clip.mp4', 'video/mp4'),
+        ('font.woff2', 'font/woff2'),
+    )
+    @ddt.unpack
+    def test_inert_content_types_are_not_sandboxed(self, name, content_type):
+        """
+        PDFs (which Chrome's viewer refuses to render when sandboxed) and inert media are
+        served without the sandbox, but still with nosniff.
+        """
+        resp = self.client.get(self._save_asset(name, content_type, data=b'not really media'))
+        assert resp.status_code == 200
+        assert 'Content-Security-Policy' not in resp
+        assert resp['X-Content-Type-Options'] == 'nosniff'
+
+    @override_settings(COURSE_ASSET_SANDBOX_POLICY='sandbox', COURSE_ASSET_SANDBOX_EXEMPT_TYPES=frozenset())
+    def test_sandbox_policy_and_exemptions_are_configurable(self):
+        """Operators can restore the strict upstream behaviour (bare sandbox on every type)."""
+        resp = self.client.get(self._save_asset('strict.pdf', 'application/pdf'))
         assert resp['Content-Security-Policy'] == 'sandbox'
 
     @override_waffle_flag(views.ALLOW_UNSAFE_ASSET_RENDERING, active=True)
@@ -399,6 +455,7 @@ class ContentStoreToyCourseTest(SharedModuleStoreTestCase):
         resp = self.client.get(self.url_unlocked)
         assert resp.status_code == 200
         assert 'Content-Security-Policy' not in resp
+        assert 'X-Content-Type-Options' not in resp
 
     @staticmethod
     def _enable_unsafe_asset_rendering_for(course_key):
@@ -419,6 +476,7 @@ class ContentStoreToyCourseTest(SharedModuleStoreTestCase):
         resp = self.client.get(self.url_unlocked)
         assert resp.status_code == 200
         assert 'Content-Security-Policy' not in resp
+        assert 'X-Content-Type-Options' not in resp
 
     def test_asset_sandbox_unaffected_by_other_course_override(self):
         """
@@ -428,7 +486,7 @@ class ContentStoreToyCourseTest(SharedModuleStoreTestCase):
         self._enable_unsafe_asset_rendering_for(CourseKey.from_string('course-v1:Other+Other+Other'))
         resp = self.client.get(self.url_unlocked)
         assert resp.status_code == 200
-        assert resp['Content-Security-Policy'] == 'sandbox'
+        assert resp['Content-Security-Policy'] == views.DEFAULT_ASSET_SANDBOX_POLICY
 
     @patch('openedx.core.djangoapps.contentserver.models.CourseAssetCacheTtlConfig.get_cache_ttl')
     def test_cache_headers_with_ttl_unlocked(self, mock_get_cache_ttl):
