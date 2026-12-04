@@ -2313,7 +2313,10 @@ def get_response_comments(request, comment_id, page, page_size, requested_fields
             thread_responses = cc_thread["children"]
         response_comments = []
         for response in thread_responses:
-            if response["id"] == comment_id:
+            # Compare with the id the forum returned, not the requested one: the
+            # forum also finds a response by its old MongoDB id from before the
+            # course moved to MySQL, and returns it under its MySQL id.
+            if response["id"] == cc_comment["id"]:
                 response_comments = response["children"]
                 break
 
