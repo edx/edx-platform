@@ -242,15 +242,17 @@ class RegenerateNoIDVCertTests(ModuleStoreTestCase):
             'lms.djangoapps.certificates.management.commands.regenerate_noidv_cert.generate_certificate_task',
             side_effect=[CertificateGenerationNotAllowed('not allowed'), False, False],
         ), mock.patch(
-            'lms.djangoapps.certificates.management.commands.regenerate_noidv_cert.time.sleep'
-        ) as mock_sleep:
+            # Patch the name `time` of the command, not `time.sleep`: that would replace `time.sleep` for every
+            # thread of the test process, and background threads (such as the pymongo monitors) call it too.
+            'lms.djangoapps.certificates.management.commands.regenerate_noidv_cert.time'
+        ) as mock_time:
             # 2 certs in the first course and 1 in the second, so the third cert ends the batch
             regenerated = call_command(
                 "regenerate_noidv_cert", "-c", course_run_key, course_run_key2, batch_size=3, sleep_seconds=5,
             )
 
         self.assertEqual('0', regenerated)
-        mock_sleep.assert_called_once_with(5)
+        mock_time.sleep.assert_called_once_with(5)
 
     def test_regenerate_all_with_excluded_keys(self):
         """
