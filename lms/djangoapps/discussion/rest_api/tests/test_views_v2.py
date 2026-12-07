@@ -559,7 +559,8 @@ class CommentViewSetRetrieveTest(DiscussionAPIViewTestMixin, ModuleStoreTestCase
         assert response.status_code == 200
         return [reply["id"] for reply in json.loads(response.content.decode("utf-8"))["results"]]
 
-    def test_replies_by_response_id(self):
+    def test_basic(self):
+        """The replies to a response requested by its own id"""
         assert self.get_reply_ids("test_comment") == ["test_reply"]
 
     def test_replies_by_old_mongodb_id(self):
