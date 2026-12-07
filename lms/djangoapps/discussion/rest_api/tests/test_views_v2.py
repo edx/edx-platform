@@ -515,6 +515,62 @@ class CommentViewSetPartialUpdateTest(
         assert response.status_code == 400
 
 
+@mock.patch.dict("django.conf.settings.FEATURES", {"ENABLE_DISCUSSION_SERVICE": True})
+class CommentViewSetRetrieveTest(DiscussionAPIViewTestMixin, ModuleStoreTestCase):
+    """Tests for CommentViewSet retrieve, which lists the replies to a response"""
+
+    def setUp(self):
+        super().setUp()
+        self.url = reverse("comment-detail", kwargs={"comment_id": "test_comment"})
+        self.register_get_user_response(self.user)
+        self.set_mock_return_value("get_course_id_by_comment", str(self.course.id))
+        self.set_mock_return_value("get_course_id_by_thread", str(self.course.id))
+        author = {"username": self.user.username, "user_id": str(self.user.id)}
+        reply = make_minimal_cs_comment({
+            **author,
+            "id": "test_reply",
+            "parent_id": "test_comment",
+            "thread_id": "test_thread",
+            "course_id": str(self.course.id),
+            "body": "Reply body",
+        })
+        response = make_minimal_cs_comment({
+            **author,
+            "id": "test_comment",
+            "thread_id": "test_thread",
+            "course_id": str(self.course.id),
+            "body": "Response body",
+            "children": [reply],
+        })
+        self.register_get_thread_response(make_minimal_cs_thread({
+            **author,
+            "id": "test_thread",
+            "course_id": str(self.course.id),
+            "commentable_id": "test_topic",
+            "children": [response],
+        }))
+        # The forum returns the response under its own id, whichever id it was found by.
+        self.register_get_comment_response(response)
+
+    def get_reply_ids(self, comment_id):
+        """Request the replies to comment_id and return their ids"""
+        url = reverse("comment-detail", kwargs={"comment_id": comment_id})
+        response = self.client.get(url)
+        assert response.status_code == 200
+        return [reply["id"] for reply in json.loads(response.content.decode("utf-8"))["results"]]
+
+    def test_basic(self):
+        """The replies to a response requested by its own id"""
+        assert self.get_reply_ids("test_comment") == ["test_reply"]
+
+    def test_replies_by_old_mongodb_id(self):
+        """
+        A link made before the course moved to MySQL carries the response's old
+        MongoDB id; the forum finds the response by it (LP-1610).
+        """
+        assert self.get_reply_ids("6ab1b8a3e2d353a3133b0dd7") == ["test_reply"]
+
+
 @ddt.ddt
 @httpretty.activate
 @mock.patch.dict("django.conf.settings.FEATURES", {"ENABLE_DISCUSSION_SERVICE": True})
