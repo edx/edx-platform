@@ -16,10 +16,7 @@ from openedx.core.lib.api.authentication import BearerAuthenticationAllowInactiv
 from openedx.core.djangoapps.courseware_api.utils import get_celebrations_dict
 
 from common.djangoapps.course_modes.models import CourseMode
-from common.djangoapps.course_modes.toggles import (
-    COURSE_MODES_TRACK_SELECTION_OPTIONS,
-    course_modes_mfe_track_selection_is_active,
-)
+from common.djangoapps.course_modes.toggles import course_modes_mfe_track_selection_is_active
 from common.djangoapps.student.auth import has_course_author_access
 from common.djangoapps.student.models import CourseEnrollment
 from lms.djangoapps.course_api.api import course_detail
@@ -169,14 +166,12 @@ class CourseHomeMetadataView(RetrieveAPIView):
         context['enrollment'] = enrollment
         serializer = self.get_serializer_class()(data, context=context)
         course_home_metadata = serializer.data
-        # temporary guard: without the flag, the metadata is returned without running the filter
-        if COURSE_MODES_TRACK_SELECTION_OPTIONS.is_enabled(course_key):
-            # this filter lets plugins add fields to the serialized data
-            # .. filter_implemented_name: CourseHomeMetadataAPIRenderStarted
-            # .. filter_type: org.openedx.learning.course_home.metadata.api.rendered.started.v1
-            course_home_metadata = CourseHomeMetadataAPIRenderStarted.run_filter(
-                user=request.user,
-                course_key=course_key,
-                course_home_metadata=course_home_metadata,
-            )
+        # this filter lets plugins add fields to the serialized data; a plugin checks the flags its fields need
+        # .. filter_implemented_name: CourseHomeMetadataAPIRenderStarted
+        # .. filter_type: org.openedx.learning.course_home.metadata.api.rendered.started.v1
+        course_home_metadata = CourseHomeMetadataAPIRenderStarted.run_filter(
+            user=request.user,
+            course_key=course_key,
+            course_home_metadata=course_home_metadata,
+        )
         return Response(course_home_metadata)
