@@ -313,15 +313,19 @@ class CourseHomeMetadataTests(BaseCourseHomeTests):
         }
         assert response.data['course_id'] == str(self.course.id)
 
-    @ddt.data(True, False)
+    @ddt.data((True, True), (True, False), (False, True), (False, False))
+    @ddt.unpack
     @override_settings(OPEN_EDX_FILTERS_CONFIG=TEST_RENDER_FILTERS_CONFIG)
-    def test_course_home_metadata_render_filter_runs_whatever_the_track_selection_flags(self, is_enabled):
+    def test_course_home_metadata_render_filter_runs_whatever_the_track_selection_flags(
+        self, track_selection_options, mfe_track_selection
+    ):
         """
         The CourseHomeMetadataAPIRenderStarted filter runs whether course_modes.track_selection_options and
-        course_modes.mfe_track_selection are on or off: a plugin that needs them checks them itself.
+        course_modes.mfe_track_selection are on or off, in any combination: a plugin that needs them checks them
+        itself.
         """
-        with override_waffle_flag(COURSE_MODES_TRACK_SELECTION_OPTIONS, active=is_enabled):
-            with override_waffle_flag(COURSE_MODES_MFE_TRACK_SELECTION, active=is_enabled):
+        with override_waffle_flag(COURSE_MODES_TRACK_SELECTION_OPTIONS, active=track_selection_options):
+            with override_waffle_flag(COURSE_MODES_MFE_TRACK_SELECTION, active=mfe_track_selection):
                 response = self.client.get(self.url)
         assert response.status_code == 200
         assert response.data['plugin_field'] == {

@@ -26,8 +26,9 @@ COURSE_MODES_MFE_TRACK_SELECTION = CourseWaffleFlag(
 #   API runs the TrackSelectionAPIRenderStarted filter and picks the options of the page: it adds the options and
 #   the program to the page data, reads the upgrade intent, and redirects when one option or none is left. When
 #   disabled, the track selection API returns its data as it did before these were added. The course home metadata
-#   API runs its CourseHomeMetadataAPIRenderStarted filter whether this flag is on or not: a plugin that adds a
-#   field there only for this flag checks it itself.
+#   API runs its CourseHomeMetadataAPIRenderStarted filter whether this flag is on or not, so turning this flag off
+#   does not stop the plugin steps there: a plugin that adds a field there only for this flag checks it itself, as
+#   the subscription plugin does for its offer, but not for its certificate hold.
 # .. toggle_use_cases: temporary
 # .. toggle_creation_date: 2026-11-02
 # .. toggle_target_removal_date: 2027-01-27
