@@ -41,7 +41,6 @@ var JSInput = (function($, undefined) {
             jsinputAttr = function(e) { return $(jsinputContainer).attr(e); },
             iframe = $(elem).find('iframe[name^="iframe_"]').get(0),
             cWindow = iframe.contentWindow,
-            path = iframe.src.substring(0, iframe.src.lastIndexOf('/') + 1),
             // Get the hidden input field to pass to customresponse
             inputField = $(elem).parent().find('input[id^="input_"]'),
             // Get the grade function name
@@ -62,9 +61,14 @@ var JSInput = (function($, undefined) {
         sop = (sop !== 'false');
 
         if (!sop) {
+            // Course assets are served with a CSP sandbox, so the iframe runs in an
+            // opaque origin and its messages arrive with origin "null", not the
+            // asset URL's origin. JSChannel delivers a message only when its source window
+            // is `cWindow`, so accepting any origin still binds the channel to this
+            // one iframe.
             channel = Channel.build({
                 window: cWindow,
-                origin: path,
+                origin: '*',
                 scope: 'JSInput'
             });
         }
