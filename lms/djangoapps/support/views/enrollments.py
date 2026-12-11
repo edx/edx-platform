@@ -83,19 +83,28 @@ class EnrollmentSupportListView(GenericAPIView):
         order_number = request.GET.get('order_number')
         order_attributes = self.get_order_attributes(user)
         manual_enrollments = self.get_manual_enrollments(user)
-        enrollments = []
-
-        for enrollment in get_enrollments(user.username, include_inactive=True):
+        all_enrollments = get_enrollments(user.username, include_inactive=True)
+        for enrollment in all_enrollments:
             # Folds the course_details field up into the main JSON object.
             enrollment.update(**enrollment.pop('course_details'))
+        if order_number:
+            all_enrollments = [
+                enrollment for enrollment in all_enrollments
+                if order_attributes.get(enrollment['course_id'], {}).get('order_number') == order_number
+            ]
+        course_keys = [CourseKey.from_string(enrollment['course_id']) for enrollment in all_enrollments]
+        course_modes = self.get_course_modes_by_course(course_keys)
+        verification_deadlines = dict(
+            VerificationDeadline.objects.filter(course_key__in=course_keys).values_list('course_key', 'deadline')
+        )
+        enrollments = []
+
+        for enrollment, course_key in zip(all_enrollments, course_keys):
             order = order_attributes.get(enrollment['course_id'], {})
-            if order_number and order.get('order_number') != order_number:
-                continue
-            course_key = CourseKey.from_string(enrollment['course_id'])
             # Get the all courses modes and replace with existing modes.
-            enrollment['course_modes'] = self.get_course_modes(course_key)
+            enrollment['course_modes'] = course_modes[course_key]
             # Add the price of the course's verified mode.
-            self.include_verified_mode_info(enrollment, course_key)
+            self.include_verified_mode_info(enrollment, verification_deadlines.get(course_key))
             # Add order number and source system associated with the enrollment if available
             enrollment['order_number'] = order.get('order_number', '')
             enrollment['source_system'] = order.get('source_system', '')
@@ -217,14 +226,14 @@ class EnrollmentSupportListView(GenericAPIView):
             return HttpResponseBadRequest(str(err))
 
     @staticmethod
-    def include_verified_mode_info(enrollment_data, course_key):
+    def include_verified_mode_info(enrollment_data, verification_deadline):
         """
-        Add information about the verified mode for the given
-        `course_key`, if that course has a verified mode.
+        Add information about the verified mode of the enrollment's
+        course, if that course has a verified mode.
 
         Args:
           enrollment_data (dict): Dictionary representing a single enrollment.
-          course_key (CourseKey): The course which this enrollment belongs to.
+          verification_deadline (datetime): The course's verification deadline, or None.
 
         Returns:
           None
@@ -234,7 +243,7 @@ class EnrollmentSupportListView(GenericAPIView):
             if mode['slug'] == CourseMode.VERIFIED:
                 enrollment_data['verified_price'] = mode['min_price']
                 enrollment_data['verified_upgrade_deadline'] = mode['expiration_datetime']
-                enrollment_data['verification_deadline'] = VerificationDeadline.deadline_for_course(course_key)
+                enrollment_data['verification_deadline'] = verification_deadline
 
     @staticmethod
     def get_order_attributes(user):
@@ -287,6 +296,27 @@ class EnrollmentSupportListView(GenericAPIView):
         return {
             course_id: ManualEnrollmentSerializer(instance=audit).data
             for course_id, audit in latest_audits.items()
+        }
+
+    @staticmethod
+    def get_course_modes_by_course(course_keys):
+        """
+        Returns every mode, expired ones included, for each of the given courses, in one query.
+
+        Matches ``get_course_modes`` for each course, including the default mode for a course without modes.
+
+        Args:
+          course_keys (list of CourseKey): The courses to load modes for.
+
+        Returns:
+          dict: ``{course_key: list}``, each value a list of ``ModeSerializer`` serializations.
+        """
+        course_modes = defaultdict(list)
+        for mode in CourseMode.objects.filter(course_id__in=course_keys):
+            course_modes[mode.course_id].append(ModeSerializer(mode.to_tuple()).data)
+        return {
+            course_key: course_modes.get(course_key) or [ModeSerializer(CourseMode.DEFAULT_MODE).data]
+            for course_key in course_keys
         }
 
     @staticmethod
