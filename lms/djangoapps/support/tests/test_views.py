@@ -582,19 +582,23 @@ class SupportViewEnrollmentsTests(SharedModuleStoreTestCase, SupportViewTestCase
         }, data[0])
         assert data[0]['manual_enrollment']['reason'] == 'Support'
 
-    def test_query_count(self):
+    @ddt.data((3, 31), (5, 33))
+    @ddt.unpack
+    def test_query_count(self, order_count, expected_queries):
         """
-        Order attributes and manual enrollment changes are loaded once per request, not per enrollment.
+        Each enrollment adds one query, the enrollment API's course mode lookup. Everything else is loaded once per
+        request.
         """
-        for count in range(3):
+        for count in range(order_count):
             self._enroll_with_order(f'ORD-00{count}')
 
-        # 73 before order attributes and manual enrollment changes were batched.
-        with self.assertNumQueries(44):
+        # For 4 enrollments: 73 before order attributes and manual enrollment changes were batched, 44 before
+        # course overviews, users, course modes and verification deadlines were.
+        with self.assertNumQueries(expected_queries):
             response = self.client.get(self.url)
 
         assert response.status_code == 200
-        assert len(json.loads(response.content.decode('utf-8'))) == 4
+        assert len(json.loads(response.content.decode('utf-8'))) == order_count + 1
 
     @disable_signal(signals, 'post_save')
     @ddt.data('username', 'email')
