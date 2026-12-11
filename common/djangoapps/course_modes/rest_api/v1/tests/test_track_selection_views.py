@@ -17,6 +17,7 @@ from common.djangoapps.course_modes.models import CourseMode
 from common.djangoapps.course_modes.tests.factories import CourseModeFactory
 from common.djangoapps.course_modes.toggles import (
     COURSE_MODES_MFE_TRACK_SELECTION,
+    COURSE_MODES_SHOW_PROGRAM_ON_TRACK_SELECTION,
     COURSE_MODES_TRACK_SELECTION_OPTIONS,
 )
 from common.djangoapps.course_modes.track_selection_data import _redirect_course_or_dashboard, get_track_options
@@ -343,6 +344,7 @@ class TrackSelectionTestViews(ModuleStoreTestCase, APITestCase):
             **fields,
         }
 
+    @override_waffle_flag(COURSE_MODES_SHOW_PROGRAM_ON_TRACK_SELECTION, active=True)
     @mock.patch("common.djangoapps.course_modes.track_selection_data.ProgramDataExtender")
     @mock.patch("common.djangoapps.course_modes.track_selection_data.get_programs")
     def test_post_page_data_offers_the_programs(self, mock_get_programs, mock_extender):
@@ -381,6 +383,7 @@ class TrackSelectionTestViews(ModuleStoreTestCase, APITestCase):
             ({"status": "active", "name": "second"}, self.user),
         ]
 
+    @override_waffle_flag(COURSE_MODES_SHOW_PROGRAM_ON_TRACK_SELECTION, active=True)
     @mock.patch("common.djangoapps.course_modes.track_selection_data.ProgramDataExtender")
     @mock.patch("common.djangoapps.course_modes.track_selection_data.get_programs")
     def test_post_page_data_lists_all_the_programs(self, mock_get_programs, mock_extender):
@@ -396,6 +399,7 @@ class TrackSelectionTestViews(ModuleStoreTestCase, APITestCase):
         assert [program["title"] for program in response.data["programs"]] == [f"Program {n}" for n in range(5)]
         assert mock_extender.call_count == 5
 
+    @override_waffle_flag(COURSE_MODES_SHOW_PROGRAM_ON_TRACK_SELECTION, active=True)
     @mock.patch("common.djangoapps.course_modes.track_selection_data.ProgramDataExtender")
     @mock.patch("common.djangoapps.course_modes.track_selection_data.get_programs")
     def test_post_page_data_describes_each_program(self, mock_get_programs, mock_extender):
@@ -508,6 +512,7 @@ class TrackSelectionTestViews(ModuleStoreTestCase, APITestCase):
         assert response.status_code == 200
         assert "/basket/add/?sku=ABCD1234&course_run_key=" in response.data["redirect_url"]
 
+    @override_waffle_flag(COURSE_MODES_SHOW_PROGRAM_ON_TRACK_SELECTION, active=True)
     @mock.patch("common.djangoapps.course_modes.track_selection_data.get_programs", side_effect=Exception("down"))
     def test_post_page_data_leaves_out_the_programs_that_cannot_be_read(self, _mock_get_programs):
         """
@@ -518,6 +523,7 @@ class TrackSelectionTestViews(ModuleStoreTestCase, APITestCase):
         assert response.data["programs"] == []
         assert [option["slug"] for option in response.data["options"]] == ["purchase", "audit"]
 
+    @override_waffle_flag(COURSE_MODES_SHOW_PROGRAM_ON_TRACK_SELECTION, active=True)
     @mock.patch("common.djangoapps.course_modes.track_selection_data.ProgramDataExtender")
     @mock.patch("common.djangoapps.course_modes.track_selection_data.get_programs")
     def test_post_page_data_leaves_out_only_the_programs_that_cannot_be_read(self, mock_get_programs, mock_extender):
@@ -535,6 +541,59 @@ class TrackSelectionTestViews(ModuleStoreTestCase, APITestCase):
         response = self.client.post(self.url, {}, format="json")
         assert response.status_code == 200
         assert [program["title"] for program in response.data["programs"]] == ["Last Program"]
+
+    def _mock_one_program(self, mock_get_programs, mock_extender):
+        """Put the course run in one active program that the learner can buy in one click."""
+        mock_get_programs.return_value = [{"status": "active"}]
+        mock_extender.return_value.extend.return_value = self._extended_program(TEST_PROGRAM_UUID, "A Program")
+
+    @mock.patch("common.djangoapps.course_modes.track_selection_data.ProgramDataExtender")
+    @mock.patch("common.djangoapps.course_modes.track_selection_data.get_programs")
+    def test_post_page_data_hides_the_program_by_default(self, mock_get_programs, mock_extender):
+        """
+        Without the show program flag, the programs are not read and the page offers Purchase and Audit only.
+        """
+        self._mock_one_program(mock_get_programs, mock_extender)
+        response = self.client.post(self.url, {}, format="json")
+        assert response.status_code == 200
+        assert response.data["programs"] == []
+        assert [option["slug"] for option in response.data["options"]] == ["purchase", "audit"]
+        mock_get_programs.assert_not_called()
+
+    @ddt.data(False, True)
+    @mock.patch("common.djangoapps.course_modes.track_selection_data.ProgramDataExtender")
+    @mock.patch("common.djangoapps.course_modes.track_selection_data.get_programs")
+    def test_post_upgrading_learner_of_a_program_course_goes_to_the_checkout(
+        self, enrolled, mock_get_programs, mock_extender
+    ):
+        """
+        A learner who clicks "Earn a certificate" on a course in a program skips the page and goes straight
+        to the a la carte checkout of the course, as for a course outside any program.
+        """
+        self._mock_one_program(mock_get_programs, mock_extender)
+        CommerceConfiguration.objects.create(checkout_on_ecommerce_service=True)
+        if enrolled:
+            CourseEnrollment.enroll(self.user, self.course.id, CourseMode.AUDIT)
+        response = self.client.post(self.url, {"intent": "upgrade"}, format="json")
+        assert response.status_code == 200
+        assert "/basket/add/?sku=ABCD1234&course_run_key=" in response.data["redirect_url"]
+
+    @override_waffle_flag(COURSE_MODES_SHOW_PROGRAM_ON_TRACK_SELECTION, active=True)
+    @mock.patch("common.djangoapps.course_modes.track_selection_data.ProgramDataExtender")
+    @mock.patch("common.djangoapps.course_modes.track_selection_data.get_programs")
+    def test_post_upgrading_learner_of_a_program_course_chooses_with_the_show_program_flag(
+        self, mock_get_programs, mock_extender
+    ):
+        """
+        With the show program flag, a learner who came to upgrade a course in a program chooses between
+        Purchase and the program on the page, as before the program was hidden.
+        """
+        self._mock_one_program(mock_get_programs, mock_extender)
+        CommerceConfiguration.objects.create(checkout_on_ecommerce_service=True)
+        response = self.client.post(self.url, {"intent": "upgrade"}, format="json")
+        assert response.status_code == 200
+        assert "redirect_url" not in response.data
+        assert [option["slug"] for option in response.data["options"]] == ["purchase", "program"]
 
     @mock.patch("common.djangoapps.course_modes.track_selection_data.get_track_options", return_value=[])
     def test_post_without_options_redirects_to_the_course(self, _mock_get_track_options):

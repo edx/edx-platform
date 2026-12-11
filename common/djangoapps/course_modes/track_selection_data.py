@@ -19,7 +19,10 @@ from openedx_filters.learning.filters import CourseModePriceRequested
 from common.djangoapps.course_modes.filters import TrackSelectionAPIRenderStarted
 from common.djangoapps.course_modes.helpers import get_verified_track_links
 from common.djangoapps.course_modes.models import CourseMode
-from common.djangoapps.course_modes.toggles import COURSE_MODES_TRACK_SELECTION_OPTIONS
+from common.djangoapps.course_modes.toggles import (
+    COURSE_MODES_SHOW_PROGRAM_ON_TRACK_SELECTION,
+    COURSE_MODES_TRACK_SELECTION_OPTIONS,
+)
 from common.djangoapps.student.models import CourseEnrollment
 from common.djangoapps.util.date_utils import strftime_localized_html
 from lms.djangoapps.commerce.utils import EcommerceService
@@ -243,7 +246,8 @@ def get_track_selection_page_data(
     a learner who unenrolled has no active enrollment.
 
     The filter, the programs, the options and the redirects that come with them need the
-    ``course_modes.track_selection_options`` flag.
+    ``course_modes.track_selection_options`` flag. The programs also need the
+    ``course_modes.show_program_on_track_selection`` flag: without it the program is hidden.
     """
     course_key = CourseKey.from_string(course_id)
     if embargo_redirect := embargo_api.redirect_if_blocked(request, course_key):
@@ -339,7 +343,13 @@ def get_track_selection_page_data(
     if not COURSE_MODES_TRACK_SELECTION_OPTIONS.is_enabled(course_key):
         return track_selection_data
 
-    track_selection_data["programs"] = _get_programs(request.user, course_key)
+    # the program is hidden unless its flag is on: with no programs there is no program option, so a learner who
+    # came to upgrade has Purchase alone and goes straight to the checkout below
+    track_selection_data["programs"] = (
+        _get_programs(request.user, course_key)
+        if COURSE_MODES_SHOW_PROGRAM_ON_TRACK_SELECTION.is_enabled(course_key)
+        else []
+    )
     # the first purchase discount of the verified mode, as the course home shows it, or None
     track_selection_data["offer"] = generate_offer_data(request.user, CourseOverview.get_from_id(course_key))
 
