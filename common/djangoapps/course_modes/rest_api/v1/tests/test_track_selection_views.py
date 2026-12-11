@@ -16,6 +16,7 @@ from cms.djangoapps.contentstore.outlines import update_outline_from_modulestore
 from common.djangoapps.course_modes.models import CourseMode
 from common.djangoapps.course_modes.tests.factories import CourseModeFactory
 from common.djangoapps.course_modes.toggles import (
+    COURSE_MODES_HIDE_TRACK_SELECTION_PROGRAMS,
     COURSE_MODES_MFE_TRACK_SELECTION,
     COURSE_MODES_TRACK_SELECTION_OPTIONS,
 )
@@ -507,6 +508,19 @@ class TrackSelectionTestViews(ModuleStoreTestCase, APITestCase):
         response = self.client.post(self.url, {"intent": "upgrade"}, format="json")
         assert response.status_code == 200
         assert "/basket/add/?sku=ABCD1234&course_run_key=" in response.data["redirect_url"]
+
+    @override_waffle_flag(COURSE_MODES_HIDE_TRACK_SELECTION_PROGRAMS, active=True)
+    @mock.patch("common.djangoapps.course_modes.track_selection_data.get_programs")
+    def test_post_page_data_with_the_programs_hidden(self, mock_get_programs):
+        """
+        With the hide programs flag, the page data has no programs and no program option, and the programs are
+        not read. The other options are kept.
+        """
+        response = self.client.post(self.url, {}, format="json")
+        assert response.status_code == 200
+        assert response.data["programs"] == []
+        assert [option["slug"] for option in response.data["options"]] == ["purchase", "audit"]
+        mock_get_programs.assert_not_called()
 
     @mock.patch("common.djangoapps.course_modes.track_selection_data.get_programs", side_effect=Exception("down"))
     def test_post_page_data_leaves_out_the_programs_that_cannot_be_read(self, _mock_get_programs):
