@@ -37,6 +37,20 @@ COURSE_MODES_TRACK_SELECTION_OPTIONS = CourseWaffleFlag(
     f"{WAFFLE_FLAG_NAMESPACE}.track_selection_options", __name__
 )
 
+# .. toggle_name: course_modes.hide_track_selection_programs
+# .. toggle_implementation: CourseWaffleFlag
+# .. toggle_default: False
+# .. toggle_description: When enabled, the track selection API leaves out the programs of the course run, so the
+#   page has no program option and no Program card. The other options are not changed. Only read where
+#   course_modes.track_selection_options is enabled.
+# .. toggle_use_cases: temporary
+# .. toggle_creation_date: 2026-12-11
+# .. toggle_target_removal_date: 2027-01-27
+# .. toggle_tickets: LP-1662
+COURSE_MODES_HIDE_TRACK_SELECTION_PROGRAMS = CourseWaffleFlag(
+    f"{WAFFLE_FLAG_NAMESPACE}.hide_track_selection_programs", __name__
+)
+
 
 def course_modes_mfe_track_selection_is_active(course_key):
     return not course_key.deprecated and COURSE_MODES_MFE_TRACK_SELECTION.is_enabled(
