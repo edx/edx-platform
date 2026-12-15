@@ -844,21 +844,18 @@ class XBlockChildren(DeveloperErrorViewMixin, APIView):
     **Query Parameters**
 
         * child_usage_keys: comma-separated usage keys of the unit's children to render.
-        * ticket: the ticket the unit page got when render_xblock rendered it as a shell
-          (see make_xblock_children_ticket). Required.
         * is_learning_mfe: "1" when the unit page is shown in the Learning MFE.
         * The unit page's own query parameters (such as recheck_access, exam_access and
-          show_title), which the page forwards so its children are checked and rendered the
-          same way as the ones it rendered itself. An edx-exams access token (exam_access) is
-          accepted for five minutes after it expires, so the batches can finish.
+          show_title), which the page forwards so its children are checked and rendered
+          the same way as the ones it rendered itself.
 
     **Response Values**
 
         Body consists of the following fields:
             * parent_usage_key: the usage key passed in
             * results: list of {usage_key, html} for children that rendered; the html is
-              empty for a child the unit leaves out, or one that is not in the unit
-            * errors: list of {usage_key, error, message} for children that failed to render
+              empty for a child the unit leaves out
+            * errors: list of {usage_key, error, message} for children that didn't
             * resources: list of [hash, resource] for the JS and CSS the children need
 
     **Returns**
@@ -866,10 +863,8 @@ class XBlockChildren(DeveloperErrorViewMixin, APIView):
         * 200 on success, including partial success (see `errors`).
         * 400 if child_usage_keys is missing, malformed, or larger than
           settings.XBLOCK_CHILDREN_BATCH_MAX, or if the parent is not a unit.
-        * 403 if the request has no valid ticket for this unit (missing, for another user
-          or unit, or older than an hour), or if the unit's sequence is gated for this
-          learner, for example a timed exam that has ended, or an edx-exams exam whose
-          access token expired more than five minutes ago.
+        * 403 if the unit's sequence is gated for this learner, for example a timed exam
+          they haven't started.
         * 404 if the parent is not available or not visible to this learner.
     """
 
@@ -907,7 +902,7 @@ class XBlockChildren(DeveloperErrorViewMixin, APIView):
             raise NotFound() from exc
 
         try:
-            result = render_xblock_children(request, parent_usage_key, child_usage_keys, course)
+            result = render_xblock_children(request, parent_usage_key, child_usage_keys, course=course)
         except ValueError as exc:
             raise ValidationError(str(exc)) from exc
 

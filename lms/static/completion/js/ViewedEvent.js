@@ -96,18 +96,6 @@ export class ElementViewing {
     }
 }
 
-// The latest unit.visibilityStatus message from the Learning MFE. The MFE sends one once the
-// unit has loaded, then only when its own page scrolls or resizes, so a tracker made later (for
-// a child the unit loads after the page) starts from this one instead of waiting for the next.
-let latestVisibilityMessage = null;
-if (window !== window.parent) {
-    window.addEventListener('message', (event) => {
-        if (event.data && event.data.type === 'unit.visibilityStatus') {
-            latestVisibilityMessage = event;
-        }
-    });
-}
-
 export class ViewedEventTracker {
     /**
    * When the top or bottom of an element is first viewed, and the entire
@@ -126,8 +114,7 @@ export class ViewedEventTracker {
           this.registerDomHandlers();
         } else {
           // Learning MFE.
-          this.onMessage = this.handleVisibilityMessage.bind(this);
-          window.addEventListener('message', this.onMessage);
+          window.addEventListener('message', this.handleVisibilityMessage.bind(this));
         }
     }
 
@@ -141,35 +128,9 @@ export class ViewedEventTracker {
             ),
         );
         // Update visibility status immediately after adding the element (in case it's already visible).
-        // In the Learning MFE, use the latest message it sent, if any: it sends one once the iframe
-        // has loaded, and an element added after that would otherwise wait for the next scroll.
+        // We don't need this for the Learning MFE because it will send a message once the iframe is loaded.
         if (window === window.parent) {
           this.updateVisible();
-        } else if (latestVisibilityMessage) {
-          this.handleVisibilityMessage(latestVisibilityMessage);
-        }
-    }
-
-    /** Stop tracking elements that are no longer on the page, for example in a unit the legacy
-     *  sequence navigation replaced, and stop listening once none are left. */
-    removeDetachedElements() {
-        let removed = false;
-        this.elementViewings.forEach((elv) => {
-            if (!elv.el.isConnected) {
-                this.elementViewings.delete(elv);
-                removed = true;
-            }
-        });
-        if (removed && this.elementViewings.size === 0) {
-            if (this.onWindowChange) {
-                window.removeEventListener('scroll', this.onWindowChange);
-                window.removeEventListener('resize', this.onWindowChange);
-                this.onWindowChange = null;
-            }
-            if (this.onMessage) {
-                window.removeEventListener('message', this.onMessage);
-                this.onMessage = null;
-            }
         }
     }
 
@@ -183,7 +144,6 @@ export class ViewedEventTracker {
    *  Also marks when an elements top or bottom has been seen.
    * */
     updateVisible() {
-        this.removeDetachedElements();
         this.elementViewings.forEach((elv) => {
             if (elv.hasBeenViewed) {
                 return;
@@ -214,11 +174,8 @@ export class ViewedEventTracker {
     }
 
     registerDomHandlers() {
-        // Listeners, not window.onscroll / window.onresize, so that several trackers on one page
-        // (for example one per child a unit loads after the page) all keep getting updates.
-        this.onWindowChange = throttle(() => this.updateVisible(), 100);
-        window.addEventListener('scroll', this.onWindowChange);
-        window.addEventListener('resize', this.onWindowChange);
+        window.onscroll = throttle(() => this.updateVisible(), 100);
+        window.onresize = throttle(() => this.updateVisible(), 100);
         this.updateVisible();
     }
 
@@ -234,7 +191,6 @@ export class ViewedEventTracker {
     /** Handle a unit.visibilityStatus message from the Learning MFE. */
     handleVisibilityMessage(event) {
         if (event.data.type === 'unit.visibilityStatus') {
-          this.removeDetachedElements();
           const { topPosition, viewportHeight } = event.data.data;
 
           this.elementViewings.forEach((elv) => {

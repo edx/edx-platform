@@ -76,8 +76,7 @@ def unpack_jwt(token, lms_user_id, now=None, leeway=0):
 
 def unpack_and_verify(token, leeway=0):  # pylint: disable=inconsistent-return-statements
     """
-    Unpack and verify the provided token, accepting it for `leeway` seconds after its
-    expiration.
+    Unpack and verify the provided token.
 
     The signing key and algorithm are pulled from settings.
     """

@@ -2,30 +2,20 @@
 Tests for the incremental assessment load: descendant counting, shell eligibility, the
 batch endpoint's access boundary, and VerticalBlock's eager-window rendering.
 """
-import json
-import re
 from functools import partial
 from unittest.mock import Mock, patch
 
 from django.test import RequestFactory, TestCase, override_settings
-from django.urls import reverse
-from edx_toggles.toggles.testutils import override_waffle_flag
 from opaque_keys.edx.locator import CourseLocator
 
-from common.djangoapps.student.models import CourseEnrollment
 from lms.djangoapps.courseware.block_render import (
     _allowed_child_usage_keys,
     _load_unbound_child_descriptors,
     count_renderable_descendants,
     get_student_view_context,
-    has_xblock_children_ticket,
-    make_xblock_children_ticket,
     should_use_incremental_load,
 )
-from lms.djangoapps.courseware.toggles import COURSEWARE_INCREMENTAL_ASSESSMENT_LOAD
 from xmodule.modulestore.exceptions import ItemNotFoundError
-from xmodule.modulestore.tests.django_utils import ModuleStoreTestCase
-from xmodule.modulestore.tests.factories import BlockFactory, CourseFactory
 
 COURSE_KEY = CourseLocator('org', 'course', 'run')
 
@@ -96,7 +86,7 @@ class ShouldUseIncrementalLoadTests(TestCase):
         self.request = Mock()
         self.large_vertical = _block('vertical', children=[_block('problem') for _ in range(30)])
 
-    def _check(self, block, flag_enabled=True, mobile=False, **kwargs):
+    def _check(self, block, flag_enabled=True, mobile=False):
         """
         Call should_use_incremental_load with the flag and mobile-app checks mocked.
         """
@@ -107,7 +97,7 @@ class ShouldUseIncrementalLoadTests(TestCase):
             'lms.djangoapps.courseware.block_render.is_request_from_mobile_app',
             return_value=mobile,
         ):
-            return should_use_incremental_load(self.request, block, **kwargs)
+            return should_use_incremental_load(self.request, block)
 
     @override_settings(INCREMENTAL_LOAD_PROBLEM_THRESHOLD=20)
     def test_large_vertical_with_flag_on(self):
@@ -125,21 +115,11 @@ class ShouldUseIncrementalLoadTests(TestCase):
     @override_settings(INCREMENTAL_LOAD_PROBLEM_THRESHOLD=20)
     def test_non_vertical_blocks_never_shell(self):
         assert self._check(_block('sequential', children=[_block('problem')] * 30)) is False
-        assert self._check(_block('unit', children=[_block('problem')] * 30)) is False
         assert self._check(_block('problem')) is False
 
     @override_settings(INCREMENTAL_LOAD_PROBLEM_THRESHOLD=20)
     def test_mobile_apps_are_excluded(self):
         assert self._check(self.large_vertical, mobile=True) is False
-
-    @override_settings(INCREMENTAL_LOAD_PROBLEM_THRESHOLD=20)
-    def test_pages_the_batch_endpoint_cannot_fill_are_excluded(self):
-        # XBlockChildren serves only logged-in, enrolled learners and published content.
-        assert self._check(self.large_vertical, view='public_view') is False
-        assert self._check(self.large_vertical, check_if_enrolled=False) is False
-        assert self._check(self.large_vertical, is_draft_preview=True) is False
-        self.request.user.is_authenticated = False
-        assert self._check(self.large_vertical) is False
 
     @override_settings(INCREMENTAL_LOAD_PROBLEM_THRESHOLD=100)
     def test_threshold_is_respected(self):
@@ -242,99 +222,13 @@ class StudentViewContextTests(TestCase):
         assert self._context({'is_learning_mfe': '1'}, is_learning_mfe=False)['is_learning_mfe'] is False
 
 
-class XBlockChildrenTicketTests(TestCase):
-    """
-    Tests for the ticket a unit page gives its bootstrap for XBlockChildren.
-    """
-
-    def _request(self, user, ticket):
-        request = RequestFactory().get('/', {'ticket': ticket})
-        request.user = user
-        return request
-
-    def test_ticket_is_for_one_user_and_one_unit(self):
-        learner, other = Mock(id=7, spec=['id']), Mock(id=8, spec=['id'])
-        unit = 'block-v1:org+course+run+type@vertical+block@u1'
-        ticket = make_xblock_children_ticket(learner, unit)
-
-        assert has_xblock_children_ticket(self._request(learner, ticket), unit)
-        assert not has_xblock_children_ticket(self._request(other, ticket), unit)
-        assert not has_xblock_children_ticket(
-            self._request(learner, ticket), 'block-v1:org+course+run+type@vertical+block@u2'
-        )
-
-    def test_ticket_is_for_the_staff_user_when_masquerading(self):
-        # render_xblock replaces request.user with the learner a staff user masquerades as,
-        # but the page's batch requests are made by the staff user.
-        staff = Mock(id=1, spec=['id'])
-        masqueraded_learner = Mock(id=7, spec=['id', 'real_user'], real_user=staff)
-        unit = 'block-v1:org+course+run+type@vertical+block@u1'
-        ticket = make_xblock_children_ticket(masqueraded_learner, unit)
-
-        assert has_xblock_children_ticket(self._request(staff, ticket), unit)
-
-
-@override_settings(INCREMENTAL_LOAD_PROBLEM_THRESHOLD=1, INCREMENTAL_LOAD_EAGER_COUNT=1)
-@override_waffle_flag(COURSEWARE_INCREMENTAL_ASSESSMENT_LOAD, active=True)
-class RenderXBlockShellTests(ModuleStoreTestCase):
-    """
-    Tests for the unit page render_xblock renders as a shell.
-    """
-
-    def setUp(self):
-        super().setUp()
-        self.course = CourseFactory.create()
-        chapter = BlockFactory.create(parent=self.course, category='chapter')
-        sequence = BlockFactory.create(parent=chapter, category='sequential')
-        self.unit = BlockFactory.create(parent=sequence, category='vertical')
-        self.problems = [
-            BlockFactory.create(parent=self.unit, category='problem', display_name=f'problem {index}')
-            for index in range(3)
-        ]
-        self.learner, password = self.create_non_staff_user()
-        CourseEnrollment.enroll(self.learner, self.course.id)
-        self.client.login(username=self.learner.username, password=password)
-
-    def _render_unit(self, **params):
-        response = self.client.get(reverse('render_xblock', args=[str(self.unit.location)]), params)
-        assert response.status_code == 200
-        return response.content.decode('utf-8')
-
-    def test_shell_page_gives_its_bootstrap_a_working_ticket(self):
-        page = self._render_unit()
-        assert len(re.findall(r'class="vert vert-\d+ vert-lazy-pending"', page)) == 2
-        escaped_ticket = re.search(r'var ticket = "([^"]*)";', page).group(1)
-        ticket = json.loads(f'"{escaped_ticket}"')
-        assert ticket
-
-        response = self.client.get(
-            f'/api/courseware/xblock_children/{self.unit.location}',
-            {'child_usage_keys': ','.join(str(problem.location) for problem in self.problems[1:]), 'ticket': ticket},
-        )
-
-        assert response.status_code == 200
-        assert [result['usage_key'] for result in response.json()['results']] == [
-            str(problem.location) for problem in self.problems[1:]
-        ]
-
-    def test_public_view_renders_in_full(self):
-        page = self._render_unit(view='public_view')
-        assert not re.findall(r'class="vert vert-\d+ vert-lazy-pending"', page)
-
-    def test_staff_preview_of_draft_content_renders_in_full(self):
-        self.client.login(username=self.user.username, password=self.user_password)
-        page = self._render_unit(preview='1')
-        assert not re.findall(r'class="vert vert-\d+ vert-lazy-pending"', page)
-        assert len(re.findall(r'class="vert vert-\d+ vert-lazy-pending"', self._render_unit())) == 2
-
-
 class VerticalEagerWindowRenderTests(TestCase):
     """
     Tests that VerticalBlock renders only the eager window and reports the rest as
     placeholders.
     """
 
-    def _render_context(self, eager_count, child_count=8, ticket=None):
+    def _render_context(self, eager_count, child_count=8):
         """
         Run VerticalBlock._student_or_public_view with stubbed children and return the
         fragment context it handed to the template.
@@ -388,8 +282,6 @@ class VerticalEagerWindowRenderTests(TestCase):
         block.render_child_blocks = partial(VerticalBlock.render_child_blocks, block)
 
         context = {'incremental_load_eager_count': eager_count} if eager_count is not None else {}
-        if ticket is not None:
-            context['incremental_load_ticket'] = ticket
         with patch('xmodule.vertical_block.add_webpack_js_to_fragment'):
             VerticalBlock._student_or_public_view(  # pylint: disable=protected-access
                 block, context, 'student_view'
@@ -419,26 +311,6 @@ class VerticalEagerWindowRenderTests(TestCase):
         assert captured['parent_usage_key'] is None
         for child in children:
             child.render.assert_called_once()
-
-    def test_nested_verticals_render_all_their_children(self):
-        # A child vertical (such as a split_test group) gets neither the eager window nor the
-        # outer unit's ticket, so it never leaves placeholders the ticket can't load.
-        _, children = self._render_context(eager_count=2, child_count=4, ticket='page-ticket')
-        for child in children[:2]:
-            child_context = child.render.call_args[0][1]
-            assert 'incremental_load_eager_count' not in child_context
-            assert 'incremental_load_ticket' not in child_context
-
-    def test_bookmarked_is_the_bookmark_state(self):
-        # Not a one-item tuple, which is always truthy and showed every unit as bookmarked.
-        captured, _ = self._render_context(eager_count=None, child_count=1)
-        assert captured['bookmarked'] is False
-
-    def test_the_page_ticket_reaches_the_bootstrap_only_with_placeholders(self):
-        captured, _ = self._render_context(eager_count=2, child_count=6, ticket='page-ticket')
-        assert captured['lazy_children_ticket'] == 'page-ticket'
-        captured, _ = self._render_context(eager_count=10, child_count=6, ticket='page-ticket')
-        assert captured['lazy_children_ticket'] == ''
 
     def test_eager_count_at_or_above_child_count_renders_everything(self):
         captured, children = self._render_context(eager_count=10, child_count=6)

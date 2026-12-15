@@ -178,15 +178,7 @@ def get_learning_mfe_home_url(
 def is_request_from_learning_mfe(request: HttpRequest):
     """
     Returns whether the given request was made by the frontend-app-learning MFE.
-
-    A request from a page the MFE shows in an iframe has that page as its Referer, not the
-    MFE. The view handling one can say whether the page is in the MFE by setting
-    `request.is_from_learning_mfe` (see render_xblock_children).
     """
-    is_from_learning_mfe = getattr(request, 'is_from_learning_mfe', None)
-    if is_from_learning_mfe is not None:
-        return is_from_learning_mfe
-
     if not settings.LEARNING_MICROFRONTEND_URL:
         return False
 

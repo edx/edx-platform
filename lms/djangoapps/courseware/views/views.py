@@ -159,7 +159,6 @@ from ..block_render import (
     get_block_for_descriptor,
     get_sequence_gating_response,
     get_student_view_context,
-    make_xblock_children_ticket,
     should_use_incremental_load,
 )
 from ..tabs import _get_dynamic_tabs
@@ -1684,17 +1683,8 @@ def render_xblock(request, usage_key_string, check_if_enrolled=True, disable_sta
             # for the rest, which the page then loads in batches from XBlockChildren. Off
             # unless the course opts in, so every other unit renders in a single response
             # exactly as it does today.
-            if should_use_incremental_load(
-                request,
-                block,
-                view=requested_view,
-                check_if_enrolled=check_if_enrolled,
-                is_draft_preview=is_preview and staff_access,
-            ):
+            if should_use_incremental_load(request, block):
                 student_view_context['incremental_load_eager_count'] = settings.INCREMENTAL_LOAD_EAGER_COUNT
-                student_view_context['incremental_load_ticket'] = make_xblock_children_ticket(
-                    request.user, block.location
-                )
                 set_custom_attribute('incremental_assessment_load', True)
 
             enable_completion_on_view_service = False

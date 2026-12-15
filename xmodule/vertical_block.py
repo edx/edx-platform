@@ -117,8 +117,6 @@ class VerticalBlock(
             'vertical_banner_ctas': vertical_banner_ctas,
             'lazy_children': lazy_children,
             'parent_usage_key': str(self.location) if lazy_children else None,
-            # The page's permission to load the lazy children (see XBlockChildren in the LMS).
-            'lazy_children_ticket': context.get('incremental_load_ticket', '') if lazy_children else '',
         }
 
         if view == STUDENT_VIEW:
@@ -161,17 +159,13 @@ class VerticalBlock(
             if 'bookmarked' not in child_context:
                 bookmarks_service = self.runtime.service(self, 'bookmarks')
                 child_context['bookmarked'] = bookmarks_service.is_bookmarked(
-                    usage_key=self.location)  # pylint: disable=no-member
+                    usage_key=self.location)  # lint-amnesty, pylint: disable=no-member
             if 'username' not in child_context:
                 user_service = self.runtime.service(self, 'user')
                 child_context['username'] = user_service.get_current_user().opt_attrs.get(
                     'edx-platform.username'
                 )
 
-        # Only the unit render_xblock renders as a shell gets placeholders and a ticket for them.
-        # A vertical nested in it (such as a split_test group) renders all of its children.
-        child_context.pop('incremental_load_eager_count', None)
-        child_context.pop('incremental_load_ticket', None)
         child_context['child_of_vertical'] = True
         return child_context
 

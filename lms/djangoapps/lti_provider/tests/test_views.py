@@ -8,13 +8,11 @@ from django.test import TestCase
 from django.test.client import RequestFactory
 from django.test.utils import override_settings
 from django.urls import reverse
-from edx_toggles.toggles.testutils import override_waffle_flag
 from opaque_keys.edx.locator import BlockUsageLocator, CourseLocator
 from openedx_events.learning.data import UserData, UserPersonalData, LtiProviderLaunchData, LtiProviderLaunchParamsData
 
 from common.djangoapps.student.tests.factories import UserFactory
 from lms.djangoapps.courseware.testutils import RenderXBlockTestMixin
-from lms.djangoapps.courseware.toggles import COURSEWARE_INCREMENTAL_ASSESSMENT_LOAD
 from lms.djangoapps.lti_provider import models, views
 from xmodule.modulestore.tests.django_utils import ModuleStoreTestCase  # lint-amnesty, pylint: disable=wrong-import-order
 
@@ -312,16 +310,3 @@ class LtiLaunchTestRender(LtiTestMixin, RenderXBlockTestMixin, ModuleStoreTestCa
         self.setup_course()
         self.setup_user(admin=False, enroll=True, login=False)
         self.verify_response()
-
-    @override_settings(INCREMENTAL_LOAD_PROBLEM_THRESHOLD=0, INCREMENTAL_LOAD_EAGER_COUNT=1)
-    @override_waffle_flag(COURSEWARE_INCREMENTAL_ASSESSMENT_LOAD, active=True)
-    def test_large_unit_renders_in_full(self):
-        """
-        An LTI launch skips the enrollment check that the incremental assessment load's batch
-        endpoint makes, so a unit large enough for it still renders every child.
-        """
-        self.setup_course()
-        self.setup_user(admin=False, enroll=True, login=True)
-        response = self.get_response(self.vertical_block.location)
-        self.assertContains(response, self.html_block.data)
-        self.assertNotContains(response, 'vert-lazy-pending')
