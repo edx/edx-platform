@@ -174,8 +174,10 @@ export class ViewedEventTracker {
     }
 
     registerDomHandlers() {
-        window.onscroll = throttle(() => this.updateVisible(), 100);
-        window.onresize = throttle(() => this.updateVisible(), 100);
+        // Listeners, not window.onscroll / window.onresize, so that several trackers on one page
+        // (for example one per child a unit loads after the page) all keep getting updates.
+        window.addEventListener('scroll', throttle(() => this.updateVisible(), 100));
+        window.addEventListener('resize', throttle(() => this.updateVisible(), 100));
         this.updateVisible();
     }
 
