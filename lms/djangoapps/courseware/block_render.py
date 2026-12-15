@@ -12,6 +12,7 @@ from functools import lru_cache, partial
 from completion.services import CompletionService
 from django.conf import settings
 from django.contrib.auth.models import AnonymousUser, User  # lint-amnesty, pylint: disable=imported-auth-user
+from django.core import signing
 from django.core.cache import cache
 from django.db import transaction
 from django.http import Http404, HttpResponse, HttpResponseForbidden
@@ -1230,13 +1231,19 @@ def _check_sequence_exam_access(request, location):
     return False
 
 
-def get_sequence_gating_response(request, block, course):
+def get_sequence_gating_response(request, block, course, check_exam_access=True):
     """
     Return the response to send instead of `block` when its sequence is gated for this
     learner, or None when the block may be rendered.
 
     render_xblock sends this response. render_xblock_children refuses the whole batch
     instead, so the incremental assessment load can't be used to read gated content.
+
+    Arguments:
+        check_exam_access (bool): whether to check the edx-exams access token on the request.
+            render_xblock_children passes False: the ticket it requires shows that
+            render_xblock checked the token when it rendered the unit page, and the token
+            itself expires a minute after the page asked edx-exams for it.
     """
     # Some content gating happens only at the Sequence level (e.g. "has this
     # timed exam started?").
@@ -1259,7 +1266,7 @@ def get_sequence_gating_response(request, block, course):
     # sequence block or its render call. descendants_are_gated shoule not return true
     # for these timed exams. Instead, sequences are assumed gated by default and we look for
     # an access token on the request to allow rendering to continue.
-    if course.proctoring_provider == 'lti_external':
+    if check_exam_access and course.proctoring_provider == 'lti_external':
         seq_block = ancestor_sequence_block if ancestor_sequence_block else block
         if getattr(seq_block, 'is_time_limited', None):
             if not _check_sequence_exam_access(request, seq_block.location):
@@ -1341,6 +1348,44 @@ def should_use_incremental_load(request, block):
     return count_renderable_descendants(block) > settings.INCREMENTAL_LOAD_PROBLEM_THRESHOLD
 
 
+# How long the ticket a unit page gives its incremental load bootstrap stays valid. The
+# bootstrap normally uses it within a minute; the rest covers a Retry clicked later. After
+# that, the learner reloads the unit, which gives the page a new ticket.
+XBLOCK_CHILDREN_TICKET_MAX_AGE = 60 * 60
+XBLOCK_CHILDREN_TICKET_SALT = 'lms.djangoapps.courseware.xblock_children'
+
+
+def make_xblock_children_ticket(user, unit_usage_key):
+    """
+    Return the ticket a unit page rendered as a shell gives its bootstrap, for XBlockChildren.
+
+    render_xblock makes one only when it renders the unit as a shell, after all of its checks
+    (enrollment, access, sequence and exam gating, the RenderXBlockStarted filter and the
+    course flag), and only a page whose render also passed VerticalBlockRenderCompleted
+    contains it. So the batch endpoint, which requires it, serves only the children of a unit
+    this learner was just shown. It is bound to the logged-in user (the staff user, when
+    masquerading) and to the unit.
+    """
+    user = getattr(user, 'real_user', user)
+    return signing.dumps({'user_id': user.id, 'unit': str(unit_usage_key)}, salt=XBLOCK_CHILDREN_TICKET_SALT)
+
+
+def has_xblock_children_ticket(request, unit_usage_key):
+    """
+    Return whether `request` carries a ticket from make_xblock_children_ticket for its user and
+    `unit_usage_key` that is at most XBLOCK_CHILDREN_TICKET_MAX_AGE seconds old.
+    """
+    try:
+        ticket = signing.loads(
+            request.GET.get('ticket', ''),
+            salt=XBLOCK_CHILDREN_TICKET_SALT,
+            max_age=XBLOCK_CHILDREN_TICKET_MAX_AGE,
+        )
+    except signing.BadSignature:  # Also an expired ticket (SignatureExpired).
+        return False
+    return ticket.get('user_id') == request.user.id and ticket.get('unit') == str(unit_usage_key)
+
+
 def _allowed_child_usage_keys(parent):
     """
     Return the set of usage keys the current learner is allowed to load under `parent`.
@@ -1402,7 +1447,7 @@ def _load_unbound_child_descriptors(child_usage_keys, parent=None):
     return descriptors, missing
 
 
-def render_xblock_children(request, parent_usage_key, child_usage_keys, course=None):
+def render_xblock_children(request, parent_usage_key, child_usage_keys, course):
     """
     Render a bounded batch of a unit's children and return their HTML and resources.
 
@@ -1413,11 +1458,12 @@ def render_xblock_children(request, parent_usage_key, child_usage_keys, course=N
     separate cache, or re-resolving masquerade, per child would multiply exactly the
     per-child render cost this feature exists to bound.
 
-    The bootstrap forwards the unit page's query parameters (such as `recheck_access` and
-    `exam_access`) and whether the page is in the Learning MFE (`is_learning_mfe`). With
-    them, the batch gets the sequence gating render_xblock applies, and each child is
-    rendered by the unit itself (VerticalBlock.render_child_blocks), with the context the
-    unit page gave its own children.
+    The bootstrap sends the ticket the unit page got from render_xblock (see
+    make_xblock_children_ticket), and forwards the page's query parameters (such as
+    `recheck_access`) and whether the page is in the Learning MFE (`is_learning_mfe`). The
+    batch checks the sequence gating again, except for the edx-exams access token, which the
+    ticket covers, and each child is rendered by the unit itself
+    (VerticalBlock.render_child_blocks), with the context the unit page gave its own children.
 
     A child the unit would leave out (missing, not accessible to the learner, or skipped
     by a filter) comes back with empty HTML. A child that fails to render is reported in
@@ -1430,11 +1476,15 @@ def render_xblock_children(request, parent_usage_key, child_usage_keys, course=N
         `[hash, {kind, data, mimetype, placement}]` for the JS and CSS the rendered
         children need).
 
+    Arguments:
+        course: the course `parent_usage_key` belongs to, loaded with the learner's access
+            checked.
+
     Raises:
         ValueError: the request is malformed, the batch is too large, or the parent is not
             a unit. Callers should map this to a 400.
-        PermissionDenied: the unit's sequence is gated for this learner, for example a timed
-            exam they haven't started.
+        PermissionDenied: the request has no valid ticket for this unit, or the unit's
+            sequence is gated for this learner, for example a timed exam that has ended.
     """
     if not child_usage_keys:
         raise ValueError('child_usage_keys is required')
@@ -1442,6 +1492,9 @@ def render_xblock_children(request, parent_usage_key, child_usage_keys, course=N
     max_batch = settings.XBLOCK_CHILDREN_BATCH_MAX
     if len(child_usage_keys) > max_batch:
         raise ValueError(f'At most {max_batch} child_usage_keys are allowed per request')
+
+    if not has_xblock_children_ticket(request, parent_usage_key):
+        raise PermissionDenied('The request has no valid ticket from this unit page.')
 
     course_key = parent_usage_key.course_key
     staff_access = bool(has_access(request.user, 'staff', course_key))
@@ -1466,7 +1519,7 @@ def render_xblock_children(request, parent_usage_key, child_usage_keys, course=N
         )
         if not isinstance(parent, VerticalBlock):
             raise ValueError('The parent must be a unit (vertical).')
-        if get_sequence_gating_response(request, parent, course) is not None:
+        if get_sequence_gating_response(request, parent, course, check_exam_access=False) is not None:
             raise PermissionDenied('The sequence this unit belongs to is gated for this learner.')
 
         requested = []
@@ -1504,6 +1557,7 @@ def render_xblock_children(request, parent_usage_key, child_usage_keys, course=N
         # the bootstrap forwards, minus this API's own.
         context = get_student_view_context(request, request.GET.get('is_learning_mfe') == '1')
         context.pop('child_usage_keys', None)
+        context.pop('ticket', None)
         child_context = parent.get_child_context(context, STUDENT_VIEW)
         fragment = Fragment()
 

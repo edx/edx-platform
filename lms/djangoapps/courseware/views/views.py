@@ -159,6 +159,7 @@ from ..block_render import (
     get_block_for_descriptor,
     get_sequence_gating_response,
     get_student_view_context,
+    make_xblock_children_ticket,
     should_use_incremental_load,
 )
 from ..tabs import _get_dynamic_tabs
@@ -1685,6 +1686,9 @@ def render_xblock(request, usage_key_string, check_if_enrolled=True, disable_sta
             # exactly as it does today.
             if should_use_incremental_load(request, block):
                 student_view_context['incremental_load_eager_count'] = settings.INCREMENTAL_LOAD_EAGER_COUNT
+                student_view_context['incremental_load_ticket'] = make_xblock_children_ticket(
+                    request.user, block.location
+                )
                 set_custom_attribute('incremental_assessment_load', True)
 
             enable_completion_on_view_service = False

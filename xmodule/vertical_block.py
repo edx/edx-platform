@@ -117,6 +117,8 @@ class VerticalBlock(
             'vertical_banner_ctas': vertical_banner_ctas,
             'lazy_children': lazy_children,
             'parent_usage_key': str(self.location) if lazy_children else None,
+            # The page's permission to load the lazy children (see XBlockChildren in the LMS).
+            'lazy_children_ticket': context.get('incremental_load_ticket', '') if lazy_children else '',
         }
 
         if view == STUDENT_VIEW:

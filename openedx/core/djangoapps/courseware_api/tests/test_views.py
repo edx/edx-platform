@@ -17,6 +17,7 @@ from django.urls import reverse
 
 from edx_django_utils.cache import TieredCache
 from edx_toggles.toggles.testutils import override_waffle_flag, override_waffle_switch
+from freezegun import freeze_time
 from openedx_filters import PipelineStep
 from openedx_filters.learning.filters import VerticalBlockChildRenderStarted
 from xmodule.capa.tests.response_xml_factory import OptionResponseXMLFactory
@@ -35,6 +36,7 @@ from lms.djangoapps.certificates.tests.factories import (
     GeneratedCertificateFactory, LinkedInAddToProfileConfigurationFactory
 )
 from lms.djangoapps.courseware.access_utils import ACCESS_DENIED, ACCESS_GRANTED
+from lms.djangoapps.courseware.block_render import make_xblock_children_ticket
 from lms.djangoapps.courseware.models import LastSeenCoursewareTimezone
 from lms.djangoapps.courseware.tabs import ExternalLinkCourseTab
 from lms.djangoapps.courseware.tests.helpers import MasqueradeMixin
@@ -533,14 +535,21 @@ class XBlockChildrenApiTestViews(BaseCoursewareTests):
             BlockFactory(parent=cls.unit, category='html', display_name=f'child-{i}', data=f'<p>child {i}</p>')
             for i in range(3)
         ]
-        cls.url = f'/api/courseware/xblock_children/{cls.unit.location}'
 
     @staticmethod
     def _child_keys_param(children):
         return ','.join(str(child.location) for child in children)
 
+    def _get(self, params=None, unit=None):
+        """
+        Request a batch the way the unit page does, with the ticket render_xblock gave it.
+        """
+        unit_key = (unit or self.unit).location
+        params = {'ticket': make_xblock_children_ticket(self.user, unit_key), **(params or {})}
+        return self.client.get(f'/api/courseware/xblock_children/{unit_key}', params)
+
     def test_batch_renders_requested_children(self):
-        response = self.client.get(self.url, {'child_usage_keys': self._child_keys_param(self.children)})
+        response = self._get({'child_usage_keys': self._child_keys_param(self.children)})
         assert response.status_code == 200
         data = response.json()
         assert data['parent_usage_key'] == str(self.unit.location)
@@ -590,7 +599,7 @@ class XBlockChildrenApiTestViews(BaseCoursewareTests):
         """
         Fetch one child through the batch endpoint and return its rendered HTML.
         """
-        response = self.client.get(self.url, {'child_usage_keys': str(child.location)})
+        response = self._get({'child_usage_keys': str(child.location)})
         assert response.status_code == 200
         data = response.json()
         assert not data['errors']
@@ -627,20 +636,20 @@ class XBlockChildrenApiTestViews(BaseCoursewareTests):
 
     def test_batch_requires_authentication(self):
         self.client.logout()
-        response = self.client.get(self.url, {'child_usage_keys': self._child_keys_param(self.children)})
+        response = self._get({'child_usage_keys': self._child_keys_param(self.children)})
         assert response.status_code in (401, 403)
 
     def test_missing_child_usage_keys_is_a_400(self):
-        response = self.client.get(self.url)
+        response = self._get()
         assert response.status_code == 400
 
     def test_invalid_child_usage_key_is_a_400(self):
-        response = self.client.get(self.url, {'child_usage_keys': 'not-a-usage-key'})
+        response = self._get({'child_usage_keys': 'not-a-usage-key'})
         assert response.status_code == 400
 
     def test_oversized_batch_is_a_400(self):
         with override_settings(XBLOCK_CHILDREN_BATCH_MAX=2):
-            response = self.client.get(self.url, {'child_usage_keys': self._child_keys_param(self.children)})
+            response = self._get({'child_usage_keys': self._child_keys_param(self.children)})
         assert response.status_code == 400
 
     def test_child_not_under_this_parent_is_forbidden(self):
@@ -653,7 +662,7 @@ class XBlockChildrenApiTestViews(BaseCoursewareTests):
         other_unit = BlockFactory(parent_location=other_sequence.location, category='vertical')
         stray_child = BlockFactory(parent_location=other_unit.location, category='html', display_name='stray')
 
-        response = self.client.get(self.url, {'child_usage_keys': str(stray_child.location)})
+        response = self._get({'child_usage_keys': str(stray_child.location)})
         assert response.status_code == 200
         data = response.json()
         assert not data['results']
@@ -667,8 +676,7 @@ class XBlockChildrenApiTestViews(BaseCoursewareTests):
         other_sequence = BlockFactory(parent_location=self.chapter.location, category='sequential')
         other_unit = BlockFactory(parent_location=other_sequence.location, category='vertical')
         stray_child = BlockFactory(parent_location=other_unit.location, category='html')
-        response = self.client.get(
-            self.url,
+        response = self._get(
             {'child_usage_keys': self._child_keys_param(self.children) + ',' + str(stray_child.location)},
         )
         assert response.status_code == 200
@@ -680,16 +688,13 @@ class XBlockChildrenApiTestViews(BaseCoursewareTests):
     def test_parent_that_is_not_a_unit_is_a_400(self):
         # Only a unit leaves placeholders for this endpoint, and its children are rendered
         # by the unit's own rules, so any other parent is a malformed request.
-        response = self.client.get(
-            f'/api/courseware/xblock_children/{self.children[0].location}',
-            {'child_usage_keys': self._child_keys_param(self.children[1:])},
-        )
+        response = self._get({'child_usage_keys': self._child_keys_param(self.children[1:])}, unit=self.children[0])
         assert response.status_code == 400
 
     def test_batch_returns_the_resources_its_children_need(self):
         # A block type that first appears after the eager window has no JS/CSS on the page
         # yet, so the page must get it from the batch before it initializes the children.
-        response = self.client.get(self.url, {'child_usage_keys': self._child_keys_param(self.children)})
+        response = self._get({'child_usage_keys': self._child_keys_param(self.children)})
         assert response.status_code == 200
         resources = response.json()['resources']
         assert resources
@@ -704,7 +709,7 @@ class XBlockChildrenApiTestViews(BaseCoursewareTests):
         staff_only_child = BlockFactory(
             parent_location=self.unit.location, category='html', visible_to_staff_only=True
         )
-        response = self.client.get(self.url, {'child_usage_keys': str(staff_only_child.location)})
+        response = self._get({'child_usage_keys': str(staff_only_child.location)})
         assert response.status_code == 200
         data = response.json()
         assert data['results'] == [{'usage_key': str(staff_only_child.location), 'html': ''}]
@@ -716,7 +721,7 @@ class XBlockChildrenApiTestViews(BaseCoursewareTests):
             'lms.djangoapps.courseware.block_render._load_unbound_child_descriptors',
             return_value=({}, [child.location]),
         ):
-            response = self.client.get(self.url, {'child_usage_keys': str(child.location)})
+            response = self._get({'child_usage_keys': str(child.location)})
         assert response.status_code == 200
         data = response.json()
         assert data['results'] == [{'usage_key': str(child.location), 'html': ''}]
@@ -732,7 +737,7 @@ class XBlockChildrenApiTestViews(BaseCoursewareTests):
     )
     def test_child_a_filter_stops_is_skipped(self):
         child = self.children[0]
-        response = self.client.get(self.url, {'child_usage_keys': str(child.location)})
+        response = self._get({'child_usage_keys': str(child.location)})
         assert response.status_code == 200
         data = response.json()
         assert data['results'] == [{'usage_key': str(child.location), 'html': ''}]
@@ -750,9 +755,7 @@ class XBlockChildrenApiTestViews(BaseCoursewareTests):
             return real_run_filter(block=block, context=context)
 
         with mock.patch.object(VerticalBlockChildRenderStarted, 'run_filter', side_effect=run_filter):
-            response = self.client.get(
-                self.url, {'child_usage_keys': self._child_keys_param([failing_child, working_child])}
-            )
+            response = self._get({'child_usage_keys': self._child_keys_param([failing_child, working_child])})
 
         assert response.status_code == 200
         data = response.json()
@@ -774,7 +777,7 @@ class XBlockChildrenApiTestViews(BaseCoursewareTests):
             return real_run_filter(block=block, context=context)
 
         with mock.patch.object(VerticalBlockChildRenderStarted, 'run_filter', side_effect=run_filter):
-            response = self.client.get(self.url, {'child_usage_keys': str(child.location), 'show_title': '0'})
+            response = self._get({'child_usage_keys': str(child.location), 'show_title': '0'})
 
         assert response.status_code == 200
         context = contexts[0]
@@ -790,8 +793,8 @@ class XBlockChildrenApiTestViews(BaseCoursewareTests):
         child = self.children[0]
         params = {'child_usage_keys': str(child.location), 'recheck_access': '1'}
         with mock.patch.object(VerticalBlock, 'block_has_access_error', return_value=True):
-            mfe_response = self.client.get(self.url, {**params, 'is_learning_mfe': '1'})
-            other_response = self.client.get(self.url, params)
+            mfe_response = self._get({**params, 'is_learning_mfe': '1'})
+            other_response = self._get(params)
 
         assert mfe_response.json()['results'] == [{'usage_key': str(child.location), 'html': ''}]
         assert other_response.json()['results'][0]['html']
@@ -809,46 +812,60 @@ class XBlockChildrenApiTestViews(BaseCoursewareTests):
         # render_xblock sends a learner who hasn't started a timed exam to the sequence
         # instead of its content, so this endpoint must not hand that content out either.
         unit, child = self._create_unit_in_new_sequence(is_time_limited=True)
-        response = self.client.get(
-            f'/api/courseware/xblock_children/{unit.location}', {'child_usage_keys': str(child.location)}
-        )
+        response = self._get({'child_usage_keys': str(child.location)}, unit=unit)
         assert response.status_code == 403
 
-    @ddt.data(
-        ('valid-token-for-this-exam', 200),
-        ('valid-token-for-another-sequence', 403),
-        ('invalid-token', 403),
-        (None, 403),
-    )
-    @ddt.unpack
+    @ddt.data('expired-token', None)
     @override_settings(PROCTORING_BACKENDS={'DEFAULT': 'null', 'null': {}, 'lti_external': {}})
     @mock.patch.dict('django.conf.settings.FEATURES', {'ENABLE_PROCTORED_EXAMS': True})
     @mock.patch('lms.djangoapps.courseware.block_render.unpack_jwt')
-    def test_lti_exam_children_need_the_exam_access_token(self, token, expected_status, mock_unpack_jwt):
+    def test_lti_exam_children_load_after_the_exam_access_token_expires(self, token, mock_unpack_jwt):
+        # edx-exams' access token lasts a minute, and the page sends the one from its own URL.
+        # render_xblock checked it before it rendered the page and gave it the ticket, so the
+        # batches rely on the ticket instead of checking the token again.
         with self.store.default_store(ModuleStoreEnum.Type.split):
             course = CourseFactory.create(proctoring_provider='lti_external')
             chapter = BlockFactory.create(parent=course, category='chapter')
             exam = BlockFactory.create(parent=chapter, category='sequential', is_time_limited=True)
-            other_sequence = BlockFactory.create(parent=chapter, category='sequential')
             unit = BlockFactory.create(parent=exam, category='vertical')
             child = BlockFactory.create(parent=unit, category='html', data='<p>exam question</p>')
         CourseOverview.load_from_module_store(course.id)
         CourseEnrollment.enroll(self.user, course.id)
-
-        def unpack_jwt(token, user_id):  # pylint: disable=unused-argument
-            if token == 'valid-token-for-this-exam':
-                return {'content_id': str(exam.location)}
-            if token == 'valid-token-for-another-sequence':
-                return {'content_id': str(other_sequence.location)}
-            raise Exception('invalid JWT')  # pylint: disable=broad-exception-raised
-
-        mock_unpack_jwt.side_effect = unpack_jwt
+        mock_unpack_jwt.side_effect = Exception('Token is expired')
         params = {'child_usage_keys': str(child.location)}
         if token:
             params['exam_access'] = token
 
-        response = self.client.get(f'/api/courseware/xblock_children/{unit.location}', params)
-        assert response.status_code == expected_status
+        response = self._get(params, unit=unit)
+
+        assert response.status_code == 200
+        assert 'exam question' in response.json()['results'][0]['html']
+        mock_unpack_jwt.assert_not_called()
+
+    def test_batch_without_a_ticket_is_a_403(self):
+        response = self.client.get(
+            f'/api/courseware/xblock_children/{self.unit.location}',
+            {'child_usage_keys': self._child_keys_param(self.children)},
+        )
+        assert response.status_code == 403
+
+    @ddt.data('not-a-ticket', 'other-unit', 'other-user', 'expired')
+    def test_batch_with_an_invalid_ticket_is_a_403(self, case):
+        # The ticket says render_xblock rendered this unit as a shell for this learner,
+        # after its own checks, within the last hour.
+        if case == 'not-a-ticket':
+            ticket = 'not-a-ticket'
+        elif case == 'other-unit':
+            ticket = make_xblock_children_ticket(self.user, self.sequence.location)
+        elif case == 'other-user':
+            ticket = make_xblock_children_ticket(UserFactory(), self.unit.location)
+        else:
+            with freeze_time(datetime.now() - timedelta(hours=2)):
+                ticket = make_xblock_children_ticket(self.user, self.unit.location)
+
+        response = self._get({'child_usage_keys': self._child_keys_param(self.children), 'ticket': ticket})
+
+        assert response.status_code == 403
 
 
 class ResumeApiTestViews(BaseCoursewareTests, CompletionWaffleTestMixin):

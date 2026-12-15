@@ -1,4 +1,4 @@
-<%page args="parent_usage_key, lazy_children, is_learning_mfe=False" expression_filter="h"/>
+<%page args="parent_usage_key, lazy_children, is_learning_mfe=False, ticket=''" expression_filter="h"/>
 
 <%!
 from django.conf import settings
@@ -17,6 +17,7 @@ from openedx.core.djangolib.js_utils import dump_js_escaped_json, js_escaped_str
     var lazyChildren = ${lazy_children | n, dump_js_escaped_json};
     var batchSize = ${settings.XBLOCK_CHILDREN_BATCH_MAX | n, dump_js_escaped_json};
     var isLearningMfe = ${is_learning_mfe | n, dump_js_escaped_json};
+    var ticket = "${ticket | n, js_escaped_string}";
     var endpoint = "/api/courseware/xblock_children/" + encodeURIComponent(parentUsageKey) + "/";
 
     var container = document.querySelector('.vert-mod[data-parent-usage-key="' + parentUsageKey + '"]');
@@ -249,6 +250,7 @@ from openedx.core.djangolib.js_utils import dump_js_escaped_json, js_escaped_str
         var params = new window.URLSearchParams(window.location.search);
         params.set('child_usage_keys', keys.join(','));
         params.set('is_learning_mfe', isLearningMfe ? '1' : '0');
+        params.set('ticket', ticket);
         var url = endpoint + '?' + params.toString();
 
         return window.fetch(url, {

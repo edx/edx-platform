@@ -844,10 +844,12 @@ class XBlockChildren(DeveloperErrorViewMixin, APIView):
     **Query Parameters**
 
         * child_usage_keys: comma-separated usage keys of the unit's children to render.
+        * ticket: the ticket the unit page got when render_xblock rendered it as a shell
+          (see make_xblock_children_ticket). Required.
         * is_learning_mfe: "1" when the unit page is shown in the Learning MFE.
-        * The unit page's own query parameters (such as recheck_access, exam_access and
-          show_title), which the page forwards so its children are checked and rendered
-          the same way as the ones it rendered itself.
+        * The unit page's own query parameters (such as recheck_access and show_title),
+          which the page forwards so its children are checked and rendered the same way as
+          the ones it rendered itself.
 
     **Response Values**
 
@@ -863,8 +865,9 @@ class XBlockChildren(DeveloperErrorViewMixin, APIView):
         * 200 on success, including partial success (see `errors`).
         * 400 if child_usage_keys is missing, malformed, or larger than
           settings.XBLOCK_CHILDREN_BATCH_MAX, or if the parent is not a unit.
-        * 403 if the unit's sequence is gated for this learner, for example a timed exam
-          they haven't started.
+        * 403 if the request has no valid ticket for this unit (missing, for another user
+          or unit, or older than an hour), or if the unit's sequence is gated for this
+          learner, for example a timed exam that has ended.
         * 404 if the parent is not available or not visible to this learner.
     """
 
@@ -902,7 +905,7 @@ class XBlockChildren(DeveloperErrorViewMixin, APIView):
             raise NotFound() from exc
 
         try:
-            result = render_xblock_children(request, parent_usage_key, child_usage_keys, course=course)
+            result = render_xblock_children(request, parent_usage_key, child_usage_keys, course)
         except ValueError as exc:
             raise ValidationError(str(exc)) from exc
 
