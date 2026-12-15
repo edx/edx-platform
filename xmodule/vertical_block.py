@@ -168,6 +168,10 @@ class VerticalBlock(
                     'edx-platform.username'
                 )
 
+        # Only the unit render_xblock renders as a shell gets placeholders and a ticket for them.
+        # A vertical nested in it (such as a split_test group) renders all of its children.
+        child_context.pop('incremental_load_eager_count', None)
+        child_context.pop('incremental_load_ticket', None)
         child_context['child_of_vertical'] = True
         return child_context
 

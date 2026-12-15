@@ -419,6 +419,15 @@ class VerticalEagerWindowRenderTests(TestCase):
         for child in children:
             child.render.assert_called_once()
 
+    def test_nested_verticals_render_all_their_children(self):
+        # A child vertical (such as a split_test group) gets neither the eager window nor the
+        # outer unit's ticket, so it never leaves placeholders the ticket can't load.
+        _, children = self._render_context(eager_count=2, child_count=4, ticket='page-ticket')
+        for child in children[:2]:
+            child_context = child.render.call_args[0][1]
+            assert 'incremental_load_eager_count' not in child_context
+            assert 'incremental_load_ticket' not in child_context
+
     def test_bookmarked_is_the_bookmark_state(self):
         # Not a one-item tuple, which is always truthy and showed every unit as bookmarked.
         captured, _ = self._render_context(eager_count=None, child_count=1)
