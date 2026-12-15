@@ -18,6 +18,11 @@ window.VerticalStudentView = function(runtime, element) {
     var $element = $(element);
     var $bookmarkButtonElement = $element.find('.bookmark-button');
     markBlocksCompletedOnViewIfNeeded(runtime, element);
+    // The incremental assessment load fills some children in after the page has loaded (see
+    // vert_module_lazy_bootstrap.html), and fires this event on each one.
+    element.addEventListener('vert-lazy-child-loaded', function(event) {
+        markBlocksCompletedOnViewIfNeeded(runtime, event.target);
+    });
     return new BookmarkButton({
         el: $bookmarkButtonElement,
         bookmarkId: $bookmarkButtonElement.data('bookmarkId'),

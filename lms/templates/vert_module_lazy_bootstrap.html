@@ -104,11 +104,19 @@ from openedx.core.djangolib.js_utils import dump_js_escaped_json, js_escaped_str
     // because it is on the page, or adding it a second time.
     var loadingScripts = {};
 
+    // text/html resources (such as client-side templates) that a batch added. The page's own
+    // copies can't be told apart reliably, so one the page already has may be added again,
+    // which is harmless for templates.
+    var addedHtml = [];
+
     // Whether the page already has `resource`, added by the children the page rendered itself
     // or by an earlier batch: a url one as a <script src> or <link href>, an inline one as a
     // <script> or <style> with the same text (Fragment adds newlines around it).
     function isOnPage(resource) {
         var isCss = resource.mimetype === 'text/css';
+        if (resource.mimetype === 'text/html') {
+            return addedHtml.indexOf(resource.data) !== -1;
+        }
         if (resource.kind === 'url') {
             if (!isCss && loadingScripts[resource.data]) {
                 return false;
@@ -188,6 +196,15 @@ from openedx.core.djangolib.js_utils import dump_js_escaped_json, js_escaped_str
                 el.text = resource.data;
                 document.head.appendChild(el);
                 resolve();
+            } else if (resource.mimetype === 'text/html') {
+                // Where the page puts a rendered child's own text/html resources: its head, or
+                // the end of its body.
+                addedHtml.push(resource.data);
+                edx.HtmlUtils.append(
+                    resource.placement === 'head' ? document.head : document.body,
+                    edx.HtmlUtils.HTML(resource.data)
+                );
+                resolve();
             } else {
                 resolve();
             }
@@ -255,6 +272,9 @@ from openedx.core.djangolib.js_utils import dump_js_escaped_json, js_escaped_str
         el.classList.remove('vert-lazy-pending');
         el.setAttribute('aria-busy', 'false');
         initializeChild(el);
+        // Lets the unit's own script (VerticalStudentView) do for this child what it did for
+        // the ones the page rendered itself, such as marking it complete once it was seen.
+        el.dispatchEvent(new window.CustomEvent('vert-lazy-child-loaded', {bubbles: true}));
     }
 
     function markChildError(usageKey, message) {
