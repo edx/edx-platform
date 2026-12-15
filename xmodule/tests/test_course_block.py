@@ -4,6 +4,7 @@
 import itertools
 import unittest
 from datetime import datetime, timedelta
+from html.parser import HTMLParser
 import sys
 from unittest.mock import Mock, patch
 
@@ -50,6 +51,44 @@ class CourseFieldsTestCase(unittest.TestCase):  # lint-amnesty, pylint: disable=
             import xmodule.course_block  # lint-amnesty, pylint: disable=redefined-outer-name, reimported
             expected = DEFAULT_START_DATE if should_have_default_enroll_start else None
             assert xmodule.course_block.CourseFields.enrollment_start.default == expected
+
+    def test_teams_configuration_help_link_is_well_formed(self):
+        """
+        The teams configuration help text must contain a link with a terminated href attribute.
+
+        An unterminated href made the translated strings differ from the source string in their HTML tags,
+        which failed PO tag validation in openedx-translations.
+        """
+        class _LinkParser(HTMLParser):
+            """Collect the attributes and text of every <a> tag."""
+
+            def __init__(self):
+                super().__init__()
+                self.links = []
+                self._in_link = False
+
+            def handle_starttag(self, tag, attrs):
+                if tag == 'a':
+                    self.links.append({'attrs': dict(attrs), 'text': ''})
+                    self._in_link = True
+
+            def handle_endtag(self, tag):
+                if tag == 'a':
+                    self._in_link = False
+
+            def handle_data(self, data):
+                if self._in_link:
+                    self.links[-1]['text'] += data
+
+        parser = _LinkParser()
+        parser.feed(str(xmodule.course_block.CourseFields.teams_configuration.help))
+
+        assert len(parser.links) == 1
+        assert parser.links[0]['attrs']['href'] == (
+            'https://docs.openedx.org/en/latest/educators/references/'
+            'advanced_features/teams_configuration_options.html'
+        )
+        assert parser.links[0]['text'] == 'teams configuration documentation'
 
 
 class DummySystem(ImportSystem):  # lint-amnesty, pylint: disable=abstract-method, missing-class-docstring
