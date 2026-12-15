@@ -38,6 +38,15 @@ class IsLearningMfeTests(TestCase):
             request.META['HTTP_REFERER'] = referrer_url
             assert url_helpers.is_request_from_learning_mfe(request) == is_mfe
 
+    @ddt.data(True, False)
+    @override_settings(LEARNING_MICROFRONTEND_URL='https://mfe-url/')
+    def test_a_view_can_say_whether_the_request_is_from_the_learning_mfe(self, is_mfe):
+        # For a request from a page the MFE shows in an iframe, the Referer is that page.
+        request = self.request_factory.get('/course')
+        request.META['HTTP_REFERER'] = 'https://platform-url/xblock/unit' if is_mfe else 'https://mfe-url/course'
+        request.is_from_learning_mfe = is_mfe
+        assert url_helpers.is_request_from_learning_mfe(request) == is_mfe
+
 
 @ddt.ddt
 class GetCoursewareUrlTests(SharedModuleStoreTestCase):

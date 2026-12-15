@@ -1558,9 +1558,16 @@ def render_xblock_children(request, parent_usage_key, child_usage_keys, course):
         # problems inside each library_content/item_bank child, without recursing further.
         field_data_cache.add_block_descendents_batch(renderable_children, depth=1)
 
+        # The page in the Learning MFE's iframe is this request's Referer, so code that checks
+        # the Referer (is_request_from_learning_mfe), such as the call to action service, is
+        # told what the page said. Set on the Django request, which get_current_request returns.
+        is_learning_mfe = request.GET.get('is_learning_mfe') == '1'
+        django_request = getattr(request, '_request', request)  # pylint: disable=protected-access
+        django_request.is_from_learning_mfe = is_learning_mfe
+
         # The context the unit page gave its own children: the same query parameters, which
         # the bootstrap forwards, minus this API's own.
-        context = get_student_view_context(request, request.GET.get('is_learning_mfe') == '1')
+        context = get_student_view_context(request, is_learning_mfe)
         context.pop('child_usage_keys', None)
         context.pop('ticket', None)
         child_context = parent.get_child_context(context, STUDENT_VIEW)

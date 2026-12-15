@@ -9,6 +9,7 @@ from unittest import mock
 
 import ddt
 from completion.test_utils import CompletionWaffleTestMixin, submit_completions_for_testing
+from crum import get_current_request
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.test import override_settings
@@ -55,6 +56,7 @@ from openedx.core.djangoapps.agreements.api import create_integrity_signature
 from openedx.core.djangoapps.content.course_overviews.models import CourseOverview
 from openedx.core.djangolib.testing.utils import skip_unless_lms
 from openedx.core.lib.url_utils import quote_slashes
+from openedx.features.course_experience.url_helpers import is_request_from_learning_mfe
 from openedx.features.course_experience.waffle import ENABLE_COURSE_ABOUT_SIDEBAR_HTML
 
 User = get_user_model()
@@ -810,6 +812,28 @@ class XBlockChildrenApiTestViews(BaseCoursewareTests):
         unit = BlockFactory(parent_location=sequence.location, category='vertical')
         child = BlockFactory(parent_location=unit.location, category='html', data='<p>exam question</p>')
         return unit, child
+
+    @ddt.data(True, False)
+    def test_children_are_rendered_for_the_learning_mfe_when_the_page_is(self, is_learning_mfe):
+        # The call to action service picks its Learning MFE version from
+        # is_request_from_learning_mfe(get_current_request()), which can't tell from this
+        # request's Referer: that is the unit page, not the MFE.
+        seen = []
+
+        def render_child_blocks(*_args, **_kwargs):
+            seen.append(is_request_from_learning_mfe(get_current_request()))
+            return []
+
+        params = {'child_usage_keys': str(self.children[0].location)}
+        if is_learning_mfe:
+            params['is_learning_mfe'] = '1'
+        with override_settings(LEARNING_MICROFRONTEND_URL='https://learning.example.com'), mock.patch.object(
+            VerticalBlock, 'render_child_blocks', side_effect=render_child_blocks
+        ):
+            response = self._get(params)
+
+        assert response.status_code == 200
+        assert seen == [is_learning_mfe]
 
     def test_children_of_a_timed_exam_that_has_not_started_are_gated(self):
         # render_xblock sends a learner who hasn't started a timed exam to the sequence
