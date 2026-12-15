@@ -80,15 +80,15 @@ class CourseFieldsTestCase(unittest.TestCase):  # lint-amnesty, pylint: disable=
                 if self._in_link:
                     self.links[-1]['text'] += data
 
-        parser = _LinkParser()
-        parser.feed(str(xmodule.course_block.CourseFields.teams_configuration.help))
+        link_parser = _LinkParser()
+        link_parser.feed(str(xmodule.course_block.CourseFields.teams_configuration.help))
 
-        assert len(parser.links) == 1
-        assert parser.links[0]['attrs']['href'] == (
+        assert len(link_parser.links) == 1
+        assert link_parser.links[0]['attrs']['href'] == (
             'https://docs.openedx.org/en/latest/educators/references/'
             'advanced_features/teams_configuration_options.html'
         )
-        assert parser.links[0]['text'] == 'teams configuration documentation'
+        assert link_parser.links[0]['text'] == 'teams configuration documentation'
 
 
 class DummySystem(ImportSystem):  # lint-amnesty, pylint: disable=abstract-method, missing-class-docstring
