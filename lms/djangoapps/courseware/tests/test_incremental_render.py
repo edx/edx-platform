@@ -419,6 +419,11 @@ class VerticalEagerWindowRenderTests(TestCase):
         for child in children:
             child.render.assert_called_once()
 
+    def test_bookmarked_is_the_bookmark_state(self):
+        # Not a one-item tuple, which is always truthy and showed every unit as bookmarked.
+        captured, _ = self._render_context(eager_count=None, child_count=1)
+        assert captured['bookmarked'] is False
+
     def test_the_page_ticket_reaches_the_bootstrap_only_with_placeholders(self):
         captured, _ = self._render_context(eager_count=2, child_count=6, ticket='page-ticket')
         assert captured['lazy_children_ticket'] == 'page-ticket'
