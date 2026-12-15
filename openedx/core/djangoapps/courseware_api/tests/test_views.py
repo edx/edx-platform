@@ -652,9 +652,11 @@ class XBlockChildrenApiTestViews(BaseCoursewareTests):
             response = self._get({'child_usage_keys': self._child_keys_param(self.children)})
         assert response.status_code == 400
 
-    def test_child_not_under_this_parent_is_forbidden(self):
+    def test_child_not_in_this_unit_gets_no_content(self):
         # A learner must not be able to pull HTML for a block that isn't among this
-        # parent's own children -- this is the batch endpoint's security boundary.
+        # parent's own children -- this is the batch endpoint's security boundary. Such a
+        # key, for example a child a republish removed while the page was open, gets empty
+        # HTML, so the page drops its placeholder as the unit would.
         # Use parent_location=... (not parent=...) for these scaffolding blocks: passing
         # the live object would mutate self.chapter's in-memory .children, leaking into
         # other tests -- see SequenceApiTestViews.test_hidden_after_due for the same note.
@@ -665,14 +667,13 @@ class XBlockChildrenApiTestViews(BaseCoursewareTests):
         response = self._get({'child_usage_keys': str(stray_child.location)})
         assert response.status_code == 200
         data = response.json()
-        assert not data['results']
-        assert data['errors'][0]['usage_key'] == str(stray_child.location)
-        assert data['errors'][0]['error'] == 'forbidden'
+        assert data['results'] == [{'usage_key': str(stray_child.location), 'html': ''}]
+        assert not data['errors']
 
     def test_partial_failure_still_returns_the_rest(self):
         # One bad key in the batch shouldn't cost the learner the other, valid ones.
         # parent_location=... (not parent=...) for the same reason as
-        # test_child_not_under_this_parent_is_forbidden above.
+        # test_child_not_in_this_unit_gets_no_content above.
         other_sequence = BlockFactory(parent_location=self.chapter.location, category='sequential')
         other_unit = BlockFactory(parent_location=other_sequence.location, category='vertical')
         stray_child = BlockFactory(parent_location=other_unit.location, category='html')
@@ -681,9 +682,11 @@ class XBlockChildrenApiTestViews(BaseCoursewareTests):
         )
         assert response.status_code == 200
         data = response.json()
-        assert len(data['results']) == len(self.children)
-        assert len(data['errors']) == 1
-        assert data['errors'][0]['usage_key'] == str(stray_child.location)
+        html_by_key = {result['usage_key']: result['html'] for result in data['results']}
+        assert html_by_key.pop(str(stray_child.location)) == ''
+        assert set(html_by_key) == {str(child.location) for child in self.children}
+        assert all(html_by_key.values())
+        assert not data['errors']
 
     def test_parent_that_is_not_a_unit_is_a_400(self):
         # Only a unit leaves placeholders for this endpoint, and its children are rendered

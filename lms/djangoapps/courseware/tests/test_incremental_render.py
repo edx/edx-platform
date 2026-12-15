@@ -96,7 +96,7 @@ class ShouldUseIncrementalLoadTests(TestCase):
         self.request = Mock()
         self.large_vertical = _block('vertical', children=[_block('problem') for _ in range(30)])
 
-    def _check(self, block, flag_enabled=True, mobile=False):
+    def _check(self, block, flag_enabled=True, mobile=False, **kwargs):
         """
         Call should_use_incremental_load with the flag and mobile-app checks mocked.
         """
@@ -107,7 +107,7 @@ class ShouldUseIncrementalLoadTests(TestCase):
             'lms.djangoapps.courseware.block_render.is_request_from_mobile_app',
             return_value=mobile,
         ):
-            return should_use_incremental_load(self.request, block)
+            return should_use_incremental_load(self.request, block, **kwargs)
 
     @override_settings(INCREMENTAL_LOAD_PROBLEM_THRESHOLD=20)
     def test_large_vertical_with_flag_on(self):
@@ -130,6 +130,15 @@ class ShouldUseIncrementalLoadTests(TestCase):
     @override_settings(INCREMENTAL_LOAD_PROBLEM_THRESHOLD=20)
     def test_mobile_apps_are_excluded(self):
         assert self._check(self.large_vertical, mobile=True) is False
+
+    @override_settings(INCREMENTAL_LOAD_PROBLEM_THRESHOLD=20)
+    def test_pages_the_batch_endpoint_cannot_fill_are_excluded(self):
+        # XBlockChildren serves only logged-in, enrolled learners and published content.
+        assert self._check(self.large_vertical, view='public_view') is False
+        assert self._check(self.large_vertical, check_if_enrolled=False) is False
+        assert self._check(self.large_vertical, is_draft_preview=True) is False
+        self.request.user.is_authenticated = False
+        assert self._check(self.large_vertical) is False
 
     @override_settings(INCREMENTAL_LOAD_PROBLEM_THRESHOLD=100)
     def test_threshold_is_respected(self):
@@ -306,6 +315,16 @@ class RenderXBlockShellTests(ModuleStoreTestCase):
         assert [result['usage_key'] for result in response.json()['results']] == [
             str(problem.location) for problem in self.problems[1:]
         ]
+
+    def test_public_view_renders_in_full(self):
+        page = self._render_unit(view='public_view')
+        assert not re.findall(r'class="vert vert-\d+ vert-lazy-pending"', page)
+
+    def test_staff_preview_of_draft_content_renders_in_full(self):
+        self.client.login(username=self.user.username, password=self.user_password)
+        page = self._render_unit(preview='1')
+        assert not re.findall(r'class="vert vert-\d+ vert-lazy-pending"', page)
+        assert len(re.findall(r'class="vert vert-\d+ vert-lazy-pending"', self._render_unit())) == 2
 
 
 class VerticalEagerWindowRenderTests(TestCase):

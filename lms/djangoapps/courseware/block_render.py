@@ -1318,7 +1318,7 @@ def count_renderable_descendants(block, depth=4):
     return sum(count_renderable_descendants(child, depth=depth - 1) for child in children)
 
 
-def should_use_incremental_load(request, block):
+def should_use_incremental_load(request, block, view=STUDENT_VIEW, check_if_enrolled=True, is_draft_preview=False):
     """
     Return True when `block` should be rendered as a shell -- the first
     settings.INCREMENTAL_LOAD_EAGER_COUNT children rendered inline and the rest left as
@@ -1333,12 +1333,19 @@ def should_use_incremental_load(request, block):
     3. The unit is big enough that a single render risks the upstream request timeout.
     4. The request is not from a mobile app -- mobile webviews have not been validated
        against the incremental-load bootstrap.
+    5. The page is one XBlockChildren can fill: a logged-in user's `view` of published
+       content, with the enrollment check (`check_if_enrolled`). XBlockChildren serves only
+       logged-in, enrolled learners and published content, so public views, LTI provider
+       launches and staff previews of draft content (`is_draft_preview`) render in full.
     """
     block_type = getattr(getattr(block, 'location', None), 'block_type', None)
     if block_type not in ('vertical', 'unit'):
         return False
 
     if is_request_from_mobile_app(request):
+        return False
+
+    if view != STUDENT_VIEW or not check_if_enrolled or is_draft_preview or not request.user.is_authenticated:
         return False
 
     course_key = block.location.course_key
@@ -1465,10 +1472,10 @@ def render_xblock_children(request, parent_usage_key, child_usage_keys, course):
     ticket covers, and each child is rendered by the unit itself
     (VerticalBlock.render_child_blocks), with the context the unit page gave its own children.
 
-    A child the unit would leave out (missing, not accessible to the learner, or skipped
-    by a filter) comes back with empty HTML. A child that fails to render is reported in
-    `errors` rather than failing the whole batch, so one bad problem doesn't cost the
-    learner the rest of the batch.
+    A child the unit would leave out (missing, not accessible to the learner, skipped by a
+    filter, or not in the unit, for example after a republish) comes back with empty HTML.
+    A child that fails to render is reported in `errors` rather than failing the whole
+    batch, so one bad problem doesn't cost the learner the rest of the batch.
 
     Returns:
         dict with `parent_usage_key`, `results` (list of `{usage_key, html}`), `errors`
@@ -1524,18 +1531,16 @@ def render_xblock_children(request, parent_usage_key, child_usage_keys, course):
 
         requested = []
         errors = []
+        results = []
         allowed_keys = _allowed_child_usage_keys(parent)
         for child_key in child_usage_keys:
             if child_key in allowed_keys:
                 requested.append(child_key)
             else:
-                errors.append({
-                    'usage_key': str(child_key),
-                    'error': 'forbidden',
-                    'message': "Block is not among this learner's children for that parent.",
-                })
+                # Not one of this learner's children of the unit, for example one a republish
+                # removed while the page was open. Nothing is rendered for it, as in the unit.
+                results.append({'usage_key': str(child_key), 'html': ''})
 
-        results = []
         if not requested:
             return {'parent_usage_key': str(parent_usage_key), 'results': results, 'errors': errors, 'resources': []}
 

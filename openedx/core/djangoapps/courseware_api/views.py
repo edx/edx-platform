@@ -856,8 +856,8 @@ class XBlockChildren(DeveloperErrorViewMixin, APIView):
         Body consists of the following fields:
             * parent_usage_key: the usage key passed in
             * results: list of {usage_key, html} for children that rendered; the html is
-              empty for a child the unit leaves out
-            * errors: list of {usage_key, error, message} for children that didn't
+              empty for a child the unit leaves out, or one that is not in the unit
+            * errors: list of {usage_key, error, message} for children that failed to render
             * resources: list of [hash, resource] for the JS and CSS the children need
 
     **Returns**

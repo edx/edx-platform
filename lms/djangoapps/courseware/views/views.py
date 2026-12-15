@@ -1684,7 +1684,13 @@ def render_xblock(request, usage_key_string, check_if_enrolled=True, disable_sta
             # for the rest, which the page then loads in batches from XBlockChildren. Off
             # unless the course opts in, so every other unit renders in a single response
             # exactly as it does today.
-            if should_use_incremental_load(request, block):
+            if should_use_incremental_load(
+                request,
+                block,
+                view=requested_view,
+                check_if_enrolled=check_if_enrolled,
+                is_draft_preview=is_preview and staff_access,
+            ):
                 student_view_context['incremental_load_eager_count'] = settings.INCREMENTAL_LOAD_EAGER_COUNT
                 student_view_context['incremental_load_ticket'] = make_xblock_children_ticket(
                     request.user, block.location
