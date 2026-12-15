@@ -30,6 +30,7 @@ from openedx.core.djangolib.js_utils import dump_js_escaped_json, js_escaped_str
         loading: "${_('Loading question {loaded} of {total}...') | n, js_escaped_string}",
         failed: "${_('Some questions could not be loaded.') | n, js_escaped_string}",
         childFailed: "${_('This question could not be loaded.') | n, js_escaped_string}",
+        childTimedOut: "${_('This question could not be loaded. Reload the page to try again.') | n, js_escaped_string}",
         retry: "${_('Retry') | n, js_escaped_string}"
     };
 
@@ -136,7 +137,9 @@ from openedx.core.djangolib.js_utils import dump_js_escaped_json, js_escaped_str
     function withTimeout(promise, ms) {
         return new window.Promise(function (resolve, reject) {
             var timer = window.setTimeout(function () {
-                reject(new Error('Timed out'));
+                var err = new Error('Timed out');
+                err.timedOut = true;
+                reject(err);
             }, ms);
             promise.then(function () {
                 window.clearTimeout(timer);
@@ -151,7 +154,9 @@ from openedx.core.djangolib.js_utils import dump_js_escaped_json, js_escaped_str
     // Adds a <script src> and resolves once it has run. A script that fails to load is taken
     // off the page again and rejects, so a retry adds it again, instead of initializing
     // children without it. One that takes longer than SCRIPT_TIMEOUT_MS rejects too, but
-    // stays on the page and in loadingScripts, since it may still run.
+    // stays on the page and in loadingScripts, since it may still run; adding it again could
+    // run it twice. A Retry then waits for that same load, so its questions also suggest
+    // reloading the page.
     function loadScript(src) {
         if (!loadingScripts[src]) {
             loadingScripts[src] = new window.Promise(function (resolve, reject) {
@@ -394,11 +399,12 @@ from openedx.core.djangolib.js_utils import dump_js_escaped_json, js_escaped_str
     // and loading goes on with the next batch, so one failure doesn't leave the rest of the
     // unit as placeholders.
     function loadBatchOrMarkFailed(keys) {
-        return loadBatch(keys).catch(function () {
+        return loadBatch(keys).catch(function (err) {
+            var message = err && err.timedOut ? messages.childTimedOut : undefined;
             keys.forEach(function (usageKey) {
                 var el = container.querySelector('[data-usage-key="' + usageKey + '"]');
                 if (el && el.classList.contains('vert-lazy-pending')) {
-                    markChildError(usageKey);
+                    markChildError(usageKey, message);
                 }
             });
         });
@@ -432,6 +438,17 @@ from openedx.core.djangolib.js_utils import dump_js_escaped_json, js_escaped_str
         }), 1);
     }
 
-    run(pendingKeys(), batchSize);
+    // Starts once the page's own scripts, which come after the unit in the page, have run. A
+    // batch that came back earlier could count a script the page is still downloading as
+    // loaded, and initialize its children without it.
+    function start() {
+        run(pendingKeys(), batchSize);
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', start);
+    } else {
+        start();
+    }
 })();
 </script>
