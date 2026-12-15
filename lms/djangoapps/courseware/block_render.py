@@ -1330,7 +1330,8 @@ def should_use_incremental_load(request, block, view=STUDENT_VIEW, check_if_enro
     1. courseware.incremental_assessment_load is enabled for the course (kill switch,
        off by default).
     2. `block` is a vertical -- the only block the courseware iframe renders as a unit,
-       and the only place a shell makes sense.
+       and the only parent XBlockChildren accepts. Another container, such as a `unit`
+       block, would pass the eager count and the ticket on to the verticals inside it.
     3. The unit is big enough that a single render risks the upstream request timeout.
     4. The request is not from a mobile app -- mobile webviews have not been validated
        against the incremental-load bootstrap.
@@ -1340,7 +1341,7 @@ def should_use_incremental_load(request, block, view=STUDENT_VIEW, check_if_enro
        launches and staff previews of draft content (`is_draft_preview`) render in full.
     """
     block_type = getattr(getattr(block, 'location', None), 'block_type', None)
-    if block_type not in ('vertical', 'unit'):
+    if block_type != 'vertical':
         return False
 
     if is_request_from_mobile_app(request):

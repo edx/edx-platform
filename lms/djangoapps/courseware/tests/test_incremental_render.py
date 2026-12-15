@@ -125,6 +125,7 @@ class ShouldUseIncrementalLoadTests(TestCase):
     @override_settings(INCREMENTAL_LOAD_PROBLEM_THRESHOLD=20)
     def test_non_vertical_blocks_never_shell(self):
         assert self._check(_block('sequential', children=[_block('problem')] * 30)) is False
+        assert self._check(_block('unit', children=[_block('problem')] * 30)) is False
         assert self._check(_block('problem')) is False
 
     @override_settings(INCREMENTAL_LOAD_PROBLEM_THRESHOLD=20)
