@@ -488,6 +488,96 @@ class ContentStoreToyCourseTest(SharedModuleStoreTestCase):
         assert resp.status_code == 200
         assert resp['Content-Security-Policy'] == views.DEFAULT_ASSET_SANDBOX_POLICY
 
+    def test_etag_sent(self):
+        """Asset responses carry a strong ETag."""
+        resp = self.client.get(self.url_unlocked)
+        assert resp.status_code == 200
+        assert resp['ETag'].startswith('"')
+
+    def test_if_none_match_unchanged_returns_304_with_headers(self):
+        """
+        Revalidating with the current ETag returns a 304 that repeats the security
+        and caching headers, so the browser's stored copy is refreshed with them.
+        """
+        etag = self.client.get(self.url_unlocked)['ETag']
+        resp = self.client.get(self.url_unlocked, HTTP_IF_NONE_MATCH=etag)
+        assert resp.status_code == 304
+        assert resp['ETag'] == etag
+        assert resp['Content-Security-Policy'] == views.DEFAULT_ASSET_SANDBOX_POLICY
+        assert resp['X-Content-Type-Options'] == 'nosniff'
+        assert resp['Vary'] == 'Origin'
+
+    def test_if_none_match_accepts_weak_and_listed_etags(self):
+        """A proxy may weaken the ETag, and clients may send several; both still match."""
+        etag = self.client.get(self.url_unlocked)['ETag']
+        resp = self.client.get(self.url_unlocked, HTTP_IF_NONE_MATCH=f'"other", W/{etag}')
+        assert resp.status_code == 304
+
+    def test_policy_cutover_invalidates_cached_copies(self):
+        """
+        A copy cached while the opt-out flag was on (no sandbox) is NOT revalidated
+        once the flag is off: the browser gets a full 200 with the sandbox headers.
+        """
+        with override_waffle_flag(views.ALLOW_UNSAFE_ASSET_RENDERING, active=True):
+            cached = self.client.get(self.url_unlocked)
+        assert 'Content-Security-Policy' not in cached
+        resp = self.client.get(self.url_unlocked, HTTP_IF_NONE_MATCH=cached['ETag'])
+        assert resp.status_code == 200
+        assert resp['Content-Security-Policy'] == views.DEFAULT_ASSET_SANDBOX_POLICY
+
+    def test_policy_rollback_invalidates_cached_copies(self):
+        """
+        A copy cached while sandboxed is NOT revalidated after a rollback (flag on
+        again): the browser gets a full 200 without the sandbox headers, since a
+        304 could not remove them.
+        """
+        cached = self.client.get(self.url_unlocked)
+        assert 'Content-Security-Policy' in cached
+        with override_waffle_flag(views.ALLOW_UNSAFE_ASSET_RENDERING, active=True):
+            resp = self.client.get(self.url_unlocked, HTTP_IF_NONE_MATCH=cached['ETag'])
+        assert resp.status_code == 200
+        assert 'Content-Security-Policy' not in resp
+        assert 'X-Content-Type-Options' not in resp
+
+    def test_per_course_override_invalidates_cached_copies(self):
+        """Adding a per-course opt-out override also changes the ETag."""
+        cached = self.client.get(self.url_unlocked)
+        self._enable_unsafe_asset_rendering_for(self.course_key)
+        resp = self.client.get(self.url_unlocked, HTTP_IF_NONE_MATCH=cached['ETag'])
+        assert resp.status_code == 200
+        assert 'Content-Security-Policy' not in resp
+
+    def test_if_modified_since_only_returns_304_when_no_security_headers(self):
+        """
+        Copies cached before ETags existed only send If-Modified-Since. They were
+        stored without security headers, so they stay valid while the opt-out flag
+        is on (no change from today)...
+        """
+        last_modified = self.client.get(self.url_unlocked)['Last-Modified']
+        with override_waffle_flag(views.ALLOW_UNSAFE_ASSET_RENDERING, active=True):
+            resp = self.client.get(self.url_unlocked, HTTP_IF_MODIFIED_SINCE=last_modified)
+        assert resp.status_code == 304
+
+    def test_if_modified_since_only_gets_full_response_when_sandboxed(self):
+        """
+        ...but once security headers apply, they get one full 200 so the browser
+        stores the sandbox headers (and an ETag for later revalidation).
+        """
+        last_modified = self.client.get(self.url_unlocked)['Last-Modified']
+        resp = self.client.get(self.url_unlocked, HTTP_IF_MODIFIED_SINCE=last_modified)
+        assert resp.status_code == 200
+        assert resp['Content-Security-Policy'] == views.DEFAULT_ASSET_SANDBOX_POLICY
+        assert 'ETag' in resp
+
+    def test_if_none_match_takes_precedence_over_if_modified_since(self):
+        """A stale ETag wins over a matching If-Modified-Since (RFC 9110 13.2.2)."""
+        last_modified = self.client.get(self.url_unlocked)['Last-Modified']
+        with override_waffle_flag(views.ALLOW_UNSAFE_ASSET_RENDERING, active=True):
+            resp = self.client.get(
+                self.url_unlocked, HTTP_IF_NONE_MATCH='"stale"', HTTP_IF_MODIFIED_SINCE=last_modified,
+            )
+        assert resp.status_code == 200
+
     @patch('openedx.core.djangoapps.contentserver.models.CourseAssetCacheTtlConfig.get_cache_ttl')
     def test_cache_headers_with_ttl_unlocked(self, mock_get_cache_ttl):
         """

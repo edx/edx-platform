@@ -6,6 +6,7 @@ re-parse the URL to determine which pattern is in effect. We should probably
 have 3 views as entry points.
 """
 import datetime
+import hashlib
 import logging
 
 from django.conf import settings
@@ -124,13 +125,20 @@ def process_request(request):
         if not is_user_authorized(request, content, loc):
             return HttpResponseForbidden('Unauthorized')
 
+        # Work out the security headers first: they are part of the asset's ETag, so a
+        # change of policy counts as a change of the asset (see ``asset_etag``).
+        security_headers = asset_security_headers(content.content_type, safe_course_key)
+        set_custom_attribute('contentserver.csp_sandboxed', 'Content-Security-Policy' in security_headers)
+
         # Figure out if the client sent us a conditional request, and let them know
         # if this asset has changed since then.
         last_modified_at_str = content.last_modified_at.strftime(HTTP_DATE_FORMAT)
-        if 'HTTP_IF_MODIFIED_SINCE' in request.META:
-            if_modified_since = request.META['HTTP_IF_MODIFIED_SINCE']
-            if if_modified_since == last_modified_at_str:
-                return HttpResponseNotModified()
+        etag = asset_etag(last_modified_at_str, security_headers)
+        if is_not_modified(request, etag, last_modified_at_str, security_headers):
+            response = HttpResponseNotModified()
+            apply_asset_headers(response, security_headers, etag)
+            set_caching_headers(content, loc, response)
+            return response
 
         # *** File streaming within a byte range ***
         # If a Range is provided, parse Range attribute of the request
@@ -196,28 +204,7 @@ def process_request(request):
         response['Accept-Ranges'] = 'bytes'
         response['Content-Type'] = content.content_type
         response['X-Frame-Options'] = 'ALLOW'
-
-        # Serve course assets under a Content-Security-Policy sandbox.
-        # ``sandbox`` is a document directive: it only takes effect when the asset
-        # is loaded as a document -- a top-level navigation to the asset URL, or an
-        # <iframe>/<object>/<embed> -- which are exactly the contexts where an
-        # uploaded HTML or SVG file would otherwise execute script in the Studio/LMS
-        # origin. There the asset is placed in an opaque origin, so it cannot read
-        # the session, the CSRF cookie, or the parent page. See
-        # ``asset_sandbox_policy`` for which types are exempt and why. The
-        # ``course_assets.allow_unsafe_asset_rendering`` flag disables this
-        # per-course for content that must be migrated first.
-        sandbox_policy = None
-        if not ALLOW_UNSAFE_ASSET_RENDERING.is_enabled(safe_course_key):
-            sandbox_policy = asset_sandbox_policy(content.content_type)
-            # The stored Content-Type is whatever the uploader sent, so never let the
-            # browser second-guess it (e.g. sniff a mislabelled file as HTML). This is
-            # behind the same flag because it also stops a mislabelled .js/.css asset
-            # (e.g. stored as text/plain) from loading via <script>/<link>.
-            response['X-Content-Type-Options'] = 'nosniff'
-        if sandbox_policy:
-            response['Content-Security-Policy'] = sandbox_policy
-        set_custom_attribute('contentserver.csp_sandboxed', bool(sandbox_policy))
+        apply_asset_headers(response, security_headers, etag)
 
         # Set any caching headers, and do any response cleanup needed.  Based on how much
         # middleware we have in place, there's no easy way to use the built-in Django
@@ -226,6 +213,79 @@ def process_request(request):
         set_caching_headers(content, loc, response)
 
         return response
+
+
+def asset_security_headers(content_type, course_key):
+    """
+    Return the security headers to send on a course asset, as a dict.
+
+    Course assets are served under a Content-Security-Policy sandbox.
+    ``sandbox`` is a document directive: it only takes effect when the asset
+    is loaded as a document -- a top-level navigation to the asset URL, or an
+    <iframe>/<object>/<embed> -- which are exactly the contexts where an
+    uploaded HTML or SVG file would otherwise execute script in the Studio/LMS
+    origin. There the asset is placed in an opaque origin, so it cannot read
+    the session, the CSRF cookie, or the parent page. See
+    ``asset_sandbox_policy`` for which types are exempt and why. The
+    ``course_assets.allow_unsafe_asset_rendering`` flag disables this
+    per-course for content that must be migrated first.
+    """
+    if ALLOW_UNSAFE_ASSET_RENDERING.is_enabled(course_key):
+        return {}
+    # The stored Content-Type is whatever the uploader sent, so never let the
+    # browser second-guess it (e.g. sniff a mislabelled file as HTML). This is
+    # behind the same flag because it also stops a mislabelled .js/.css asset
+    # (e.g. stored as text/plain) from loading via <script>/<link>.
+    headers = {'X-Content-Type-Options': 'nosniff'}
+    sandbox_policy = asset_sandbox_policy(content_type)
+    if sandbox_policy:
+        headers['Content-Security-Policy'] = sandbox_policy
+    return headers
+
+
+def asset_etag(last_modified_at_str, security_headers):
+    """
+    Return a strong ETag for an asset that covers its content AND its security headers.
+
+    A browser that revalidates a cached asset and gets a 304 keeps the headers it
+    stored with that asset; a 304 can add or update headers but cannot remove them.
+    So if the ETag only tracked the content, flipping the sandbox flag (or a course
+    override) would never reach browsers that already cached the asset: they would
+    keep the old, unsandboxed headers after a cutover, or the sandboxed ones after a
+    rollback, for as long as the file is unchanged. Folding the headers into the ETag
+    makes any policy change a cache miss, so the browser gets a full 200 with the
+    current headers within one cache TTL.
+    """
+    parts = [last_modified_at_str] + [f'{name}: {value}' for name, value in sorted(security_headers.items())]
+    digest = hashlib.sha256('\n'.join(parts).encode('utf-8')).hexdigest()[:32]
+    return f'"{digest}"'
+
+
+def is_not_modified(request, etag, last_modified_at_str, security_headers):
+    """
+    Return True if the client's cached copy of the asset is still current.
+
+    ``If-None-Match`` takes precedence over ``If-Modified-Since`` (RFC 9110 13.2.2).
+    Copies cached before assets carried an ETag only send ``If-Modified-Since``.
+    Those copies were stored without any security headers, so they are only still
+    current while no security headers apply; otherwise they get a full response.
+    """
+    if_none_match = request.META.get('HTTP_IF_NONE_MATCH')
+    if if_none_match is not None:
+        if if_none_match.strip() == '*':
+            return True
+        # Weak comparison: a proxy that compresses the body may have weakened the ETag.
+        client_etags = {tag.strip().removeprefix('W/') for tag in if_none_match.split(',')}
+        return etag in client_etags
+    if_modified_since = request.META.get('HTTP_IF_MODIFIED_SINCE')
+    return if_modified_since == last_modified_at_str and not security_headers
+
+
+def apply_asset_headers(response, security_headers, etag):
+    """Set the asset's security headers and ETag on a 200, 206 or 304 response."""
+    for name, value in security_headers.items():
+        response[name] = value
+    response['ETag'] = etag
 
 
 def set_caching_headers(content, location, response):
