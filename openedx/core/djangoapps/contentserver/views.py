@@ -399,7 +399,7 @@ ALLOW_UNSAFE_ASSET_RENDERING = CourseWaffleFlag(
 #   allow-modals allow-downloads'
 # .. setting_description: Content-Security-Policy sent on course assets that are not in
 #   COURSE_ASSET_SANDBOX_EXEMPT_TYPES. It must start with ``sandbox`` and must never include
-#   ``allow-same-origin``: the opaque origin is what stops an uploaded file from using the
+#   ``allow-same-origin`` (an unsafe value is ignored and the default used): the opaque origin is what stops an uploaded file from using the
 #   viewer's Studio/LMS session (GHSA-c6xg-fh3c-vvhh). Scripts may run, so interactive HTML
 #   (simulations, JSInput problems in JSChannel mode) keeps working; a bare ``sandbox`` is
 #   stricter and also blocks those.
@@ -425,16 +425,64 @@ DEFAULT_ASSET_SANDBOX_EXEMPT_TYPES = frozenset({
 })
 
 
+# Only these kinds of type may ever be exempted from the sandbox, whatever
+# COURSE_ASSET_SANDBOX_EXEMPT_TYPES says: none of them can run script as a document.
+_EXEMPTABLE_TYPE_PREFIXES = ('image/', 'audio/', 'video/', 'font/')
+_EXEMPTABLE_TYPES = frozenset({'application/pdf', 'application/x-pdf', 'application/font-woff'})
+_NEVER_EXEMPT_TYPES = frozenset({'image/svg+xml'})
+
+
+def _is_exemptable_type(content_type):
+    """Return True if ``content_type`` is inert enough to be served without the sandbox."""
+    if content_type in _NEVER_EXEMPT_TYPES:
+        return False
+    return content_type in _EXEMPTABLE_TYPES or content_type.startswith(_EXEMPTABLE_TYPE_PREFIXES)
+
+
+def _is_safe_sandbox_policy(policy):
+    """
+    Return True if ``policy`` still gives the asset an opaque origin: a ``sandbox``
+    directive without ``allow-same-origin``, and no other directives that could undo it.
+    """
+    if not isinstance(policy, str):
+        return False
+    tokens = policy.strip().lower().split()
+    return bool(tokens) and tokens[0] == 'sandbox' and ';' not in policy and 'allow-same-origin' not in tokens
+
+
+def configured_sandbox_policy():
+    """
+    Return COURSE_ASSET_SANDBOX_POLICY, or the safe default if it has been set to
+    something that would reopen GHSA-c6xg-fh3c-vvhh (e.g. empty, not a sandbox, or
+    granting ``allow-same-origin``).
+    """
+    policy = getattr(settings, 'COURSE_ASSET_SANDBOX_POLICY', DEFAULT_ASSET_SANDBOX_POLICY)
+    if _is_safe_sandbox_policy(policy):
+        return policy
+    log.error(
+        "Unsafe COURSE_ASSET_SANDBOX_POLICY %r ignored; using the default sandbox policy instead.", policy
+    )
+    return DEFAULT_ASSET_SANDBOX_POLICY
+
+
 def asset_sandbox_policy(content_type):
     """
     Return the Content-Security-Policy value to send for an asset of ``content_type``,
     or None if the type is exempt from sandboxing.
+
+    An exemption only applies to inert types (see ``_is_exemptable_type``), so a
+    mistaken COURSE_ASSET_SANDBOX_EXEMPT_TYPES entry such as ``text/html`` cannot
+    switch the sandbox off for active content.
     """
     exempt = getattr(settings, 'COURSE_ASSET_SANDBOX_EXEMPT_TYPES', DEFAULT_ASSET_SANDBOX_EXEMPT_TYPES)
     normalized = (content_type or '').split(';', 1)[0].strip().lower()
     if normalized in exempt:
-        return None
-    return getattr(settings, 'COURSE_ASSET_SANDBOX_POLICY', DEFAULT_ASSET_SANDBOX_POLICY)
+        if _is_exemptable_type(normalized):
+            return None
+        log.error(
+            "COURSE_ASSET_SANDBOX_EXEMPT_TYPES lists %r, which can run script; sandboxing it anyway.", normalized
+        )
+    return configured_sandbox_policy()
 
 
 def is_user_authorized(request, content, location):

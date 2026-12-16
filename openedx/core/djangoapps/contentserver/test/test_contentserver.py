@@ -446,6 +446,35 @@ class ContentStoreToyCourseTest(SharedModuleStoreTestCase):
         resp = self.client.get(self._save_asset('strict.pdf', 'application/pdf'))
         assert resp['Content-Security-Policy'] == 'sandbox'
 
+    @ddt.data(
+        'sandbox allow-scripts allow-same-origin',
+        'SANDBOX ALLOW-SAME-ORIGIN',
+        '',
+        None,
+        'default-src *',
+        'sandbox allow-scripts; frame-ancestors *',
+    )
+    def test_unsafe_sandbox_policy_falls_back_to_default(self, policy):
+        """
+        A mistaken COURSE_ASSET_SANDBOX_POLICY that would give assets the LMS origin
+        again (or no sandbox at all) is ignored in favour of the safe default.
+        """
+        with override_settings(COURSE_ASSET_SANDBOX_POLICY=policy):
+            resp = self.client.get(self._save_asset('fallback.html', 'text/html'))
+        assert resp['Content-Security-Policy'] == views.DEFAULT_ASSET_SANDBOX_POLICY
+
+    @ddt.data('text/html', 'image/svg+xml', 'application/xml', 'application/javascript')
+    def test_active_types_cannot_be_exempted(self, content_type):
+        """Listing an active type in COURSE_ASSET_SANDBOX_EXEMPT_TYPES does not unsandbox it."""
+        exempt = views.DEFAULT_ASSET_SANDBOX_EXEMPT_TYPES | {content_type}
+        with override_settings(COURSE_ASSET_SANDBOX_EXEMPT_TYPES=exempt):
+            resp = self.client.get(self._save_asset('exempted.bin', content_type))
+        assert resp['Content-Security-Policy'] == views.DEFAULT_ASSET_SANDBOX_POLICY
+
+    def test_default_exempt_types_are_all_exemptable(self):
+        """Every type in the default exemption list passes the inert-type guard."""
+        assert all(views._is_exemptable_type(t) for t in views.DEFAULT_ASSET_SANDBOX_EXEMPT_TYPES)  # pylint: disable=protected-access
+
     @override_waffle_flag(views.ALLOW_UNSAFE_ASSET_RENDERING, active=True)
     def test_asset_sandbox_disabled_when_flag_enabled_globally(self):
         """
