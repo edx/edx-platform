@@ -406,6 +406,9 @@ class ContentStoreToyCourseTest(SharedModuleStoreTestCase):
         ('style.xsl', 'text/xsl'),
         ('mystery.bin', ''),
         ('typo.png', 'imag/png'),
+        # Browsers may use the last type in a comma-separated list, so this must not
+        # match the image/png exemption.
+        ('mixed.png', 'image/png, text/html'),
     )
     @ddt.unpack
     def test_active_content_types_are_sandboxed(self, name, content_type):
@@ -554,6 +557,15 @@ class ContentStoreToyCourseTest(SharedModuleStoreTestCase):
         assert resp['Content-Security-Policy'] == views.DEFAULT_ASSET_SANDBOX_POLICY
         assert resp['X-Content-Type-Options'] == 'nosniff'
         assert resp['Vary'] == 'Origin'
+
+    def test_range_response_carries_security_headers(self):
+        """A 206 partial response gets the same sandbox headers and ETag as a full 200."""
+        etag = self.client.get(self.url_unlocked)['ETag']
+        resp = self.client.get(self.url_unlocked, HTTP_RANGE='bytes=0-9')
+        assert resp.status_code == 206
+        assert resp['ETag'] == etag
+        assert resp['Content-Security-Policy'] == views.DEFAULT_ASSET_SANDBOX_POLICY
+        assert resp['X-Content-Type-Options'] == 'nosniff'
 
     def test_if_none_match_accepts_weak_and_listed_etags(self):
         """A proxy may weaken the ETag, and clients may send several; both still match."""

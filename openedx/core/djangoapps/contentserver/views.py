@@ -128,6 +128,10 @@ def process_request(request):
         # Work out the security headers first: they are part of the asset's ETag, so a
         # change of policy counts as a change of the asset (see ``asset_etag``).
         security_headers = asset_security_headers(content.content_type, safe_course_key)
+        # .. custom_attribute_name: contentserver.csp_sandboxed
+        # .. custom_attribute_description: True if the asset response (200, 206 or 304) carries
+        #   the Content-Security-Policy sandbox; False if its type is exempt or the
+        #   course_assets.allow_unsafe_asset_rendering flag is on for the course.
         set_custom_attribute('contentserver.csp_sandboxed', 'Content-Security-Policy' in security_headers)
 
         # Figure out if the client sent us a conditional request, and let them know
@@ -378,11 +382,13 @@ COURSE_CODE_LIBRARY_DOWNLOAD_ALLOWED = CourseWaffleFlag(
 # .. toggle_implementation: CourseWaffleFlag
 # .. toggle_default: False
 # .. toggle_description: When enabled for a course, allows that course's uploaded
-#   assets to be served WITHOUT the ``Content-Security-Policy: sandbox`` header.
-#   By default (flag off) the contentserver sandboxes every course asset response,
-#   so an uploaded asset (for example an HTML or SVG file with embedded scripts) is
-#   loaded in an opaque origin and cannot execute JavaScript against the Studio/LMS
-#   session, preventing stored XSS and privilege escalation via uploaded assets.
+#   assets to be served WITHOUT the ``Content-Security-Policy`` sandbox and
+#   ``X-Content-Type-Options: nosniff`` headers. By default (flag off) the
+#   contentserver sandboxes every course asset whose type is not in
+#   COURSE_ASSET_SANDBOX_EXEMPT_TYPES, using COURSE_ASSET_SANDBOX_POLICY, so an uploaded
+#   asset (for example an HTML or SVG file with embedded scripts) is loaded in an
+#   opaque origin and cannot use the viewer's Studio/LMS session, preventing stored
+#   XSS and privilege escalation via uploaded assets.
 #   Enable this flag for a specific course only as a temporary measure if that
 #   course has legitimate asset content that breaks under sandboxing, until the
 #   content can be migrated to a safer authoring mechanism.
@@ -412,7 +418,11 @@ DEFAULT_ASSET_SANDBOX_POLICY = (
 # .. setting_default: application/pdf plus raster image, audio, video and font types
 # .. setting_description: Content types served without the sandbox policy. This is an
 #   allowlist, because the type is uploader-controlled: anything not listed (HTML, SVG, XML,
-#   empty, unknown, or creatively spelled types) stays sandboxed. PDF is exempt because
+#   empty, unknown, or creatively spelled types) stays sandboxed. Entries are compared with
+#   the asset's type lowercased and without parameters, so list them that way (``image/heic``,
+#   not ``Image/HEIC; q=1``). Only image (except SVG), audio, video, font and PDF types can be
+#   exempted; an asset of any other listed type stays sandboxed and an error is logged. PDF
+#   is exempt because
 #   Chrome's PDF viewer refuses to render a sandboxed PDF document, which broke tens of
 #   thousands of course PDF links and embeds when the sandbox was first applied to all types.
 DEFAULT_ASSET_SANDBOX_EXEMPT_TYPES = frozenset({
