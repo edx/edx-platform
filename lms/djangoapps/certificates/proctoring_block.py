@@ -48,8 +48,11 @@ REVIEW_PENDING_STATUSES = frozenset({'submitted', 'second_review_required'})
 # Courses on an LTI proctoring provider (for example Proctorio) keep their attempts in edx-exams.
 # The statuses below classify those attempts.  ``rejected`` blocks here, unlike the legacy
 # edx-proctoring table above, because a rejected attempt must keep the certificate unavailable.
-# ``timed_out`` also blocks: it is a transitional state just before ``submitted``, so allowing it
-# could release a certificate before review.
+# ``submitted`` does not block.  Proctorio never moves an attempt out of ``submitted`` by itself,
+# and the exams dashboard offers no Verify action for it, so holding it would keep the
+# certificate unavailable indefinitely.  Only attempts the provider flags for review (``error``
+# and ``second_review_required``, shown as "Review Required") wait for the course team to verify.
+# ``timed_out`` still blocks: edx-exams moves a timed-out attempt straight to ``submitted``.
 EXAMS_PROVIDER = 'lti_external'
 
 # Only exams of this type can hold a certificate.  edx-exams already omits practice and
@@ -62,13 +65,13 @@ EXAMS_BLOCKING_ATTEMPT_STATUSES = frozenset({
     'ready_to_start',
     'started',
     'ready_to_submit',
-    'submitted',
     'second_review_required',
     'timed_out',
     'error',
 })
 
 EXAMS_ALLOWED_ATTEMPT_STATUSES = frozenset({
+    'submitted',
     'verified',
     'expired',
 })
