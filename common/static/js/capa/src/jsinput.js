@@ -63,9 +63,15 @@ var JSInput = (function($, undefined) {
         if (!sop) {
             // Course assets are served with a CSP sandbox, so the iframe runs in an
             // opaque origin and its messages arrive with origin "null", not the
-            // asset URL's origin. JSChannel delivers a message only when its source window
-            // is `cWindow`, so accepting any origin still binds the channel to this
-            // one iframe.
+            // asset URL's origin, so the channel has to accept any origin ('*').
+            // That also means outgoing calls (getGrade, getState, setState) are
+            // posted with target origin '*', so never send tokens or personal data
+            // over this channel.
+            // JSChannel checks the source window (`cWindow`) only for incoming
+            // requests and notifications. Replies, the only incoming messages
+            // JSInput uses, are matched by transaction id alone, with no source or
+            // origin check, so another window could forge one. 
+            // LP-1715 tracks fixing it.
             channel = Channel.build({
                 window: cWindow,
                 origin: '*',
