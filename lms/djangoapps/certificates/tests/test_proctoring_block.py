@@ -413,7 +413,6 @@ class CertificateProctoringExamsServiceTests(SimpleTestCase):
         ('ready_to_start', 'proctored_exam_incomplete'),
         ('started', 'proctored_exam_incomplete'),
         ('ready_to_submit', 'proctored_exam_incomplete'),
-        ('submitted', 'proctoring_review_pending'),
         ('second_review_required', 'proctoring_review_pending'),
         ('timed_out', 'proctored_exam_incomplete'),
         ('error', 'proctoring_error'),
@@ -427,7 +426,7 @@ class CertificateProctoringExamsServiceTests(SimpleTestCase):
         self.assertEqual(result['reason'], reason)
         self.assertEqual(result['blocking_statuses'], [status])
 
-    @ddt.data('verified', 'expired')
+    @ddt.data('submitted', 'verified', 'expired')
     def test_allowed_statuses(self, status):
         self.assertFalse(self._check([status])[0]['blocked'])
 
@@ -438,10 +437,17 @@ class CertificateProctoringExamsServiceTests(SimpleTestCase):
         self.assertFalse(self._check([])[0]['blocked'])
 
     def test_one_blocking_exam_blocks_among_allowed_exams(self):
-        result, _ = self._check(['verified', 'submitted', 'verified'])
+        result, _ = self._check(['verified', 'second_review_required', 'verified'])
 
         self.assertTrue(result['blocked'])
         self.assertEqual(result['reason'], 'proctoring_review_pending')
+
+    def test_review_required_exam_blocks_next_to_submitted_exam(self):
+        result, _ = self._check(['submitted', 'error'])
+
+        self.assertTrue(result['blocked'])
+        self.assertEqual(result['reason'], 'proctoring_error')
+        self.assertEqual(result['blocking_statuses'], ['error'])
 
     def test_unclassified_status_blocks_and_is_logged(self):
         with self.assertLogs(proctoring_block.log, level='ERROR'):
@@ -511,14 +517,14 @@ class CertificateProctoringExamsServiceTests(SimpleTestCase):
         exams_client.assert_not_called()
 
     def test_exams_switch_off_does_not_call_edx_exams(self):
-        result, exams_client = self._check(['submitted'], exams_switch=False)
+        result, exams_client = self._check(['second_review_required'], exams_switch=False)
 
         self.assertFalse(result['blocked'])
         exams_client.assert_not_called()
 
     @ddt.data('proctortrack', 'software_secure', None)
     def test_course_not_on_lti_provider_does_not_call_edx_exams(self, provider):
-        result, exams_client = self._check(['submitted'], provider=provider)
+        result, exams_client = self._check(['second_review_required'], provider=provider)
 
         self.assertFalse(result['blocked'])
         exams_client.assert_not_called()
