@@ -594,11 +594,18 @@ class SupportViewEnrollmentsTests(SharedModuleStoreTestCase, SupportViewTestCase
 
         # For 4 enrollments: 73 before order attributes and manual enrollment changes were batched, 44 before
         # course overviews, users, course modes and verification deadlines were.
-        with self.assertNumQueries(expected_queries):
+        logger_name = 'lms.djangoapps.support.views.enrollments'
+        with self.assertNumQueries(expected_queries), self.assertLogs(logger_name, 'INFO') as logs:
             response = self.client.get(self.url)
 
         assert response.status_code == 200
         assert len(json.loads(response.content.decode('utf-8'))) == order_count + 1
+        # The logged count leaves out authentication and the user lookup, and is 6 plus one per enrollment.
+        enrollment_count = order_count + 1
+        assert logs.output == [
+            f'INFO:{logger_name}:Support enrollment list for user {self.student.id}: '
+            f'{enrollment_count} enrollments, {enrollment_count} returned, {enrollment_count + 6} queries'
+        ]
 
     @disable_signal(signals, 'post_save')
     @ddt.data('username', 'email')
