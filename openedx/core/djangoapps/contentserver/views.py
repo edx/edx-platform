@@ -399,10 +399,10 @@ ALLOW_UNSAFE_ASSET_RENDERING = CourseWaffleFlag(
 #   allow-modals allow-downloads'
 # .. setting_description: Content-Security-Policy sent on course assets that are not in
 #   COURSE_ASSET_SANDBOX_EXEMPT_TYPES. It must start with ``sandbox`` and must never include
-#   ``allow-same-origin`` (an unsafe value is ignored and the default used): the opaque origin is what stops an uploaded file from using the
-#   viewer's Studio/LMS session (GHSA-c6xg-fh3c-vvhh). Scripts may run, so interactive HTML
-#   (simulations, JSInput problems in JSChannel mode) keeps working; a bare ``sandbox`` is
-#   stricter and also blocks those.
+#   ``allow-same-origin`` (an unsafe value is ignored and the default used): the opaque origin
+#   is what stops an uploaded file from using the viewer's Studio/LMS session
+#   (GHSA-c6xg-fh3c-vvhh). Scripts may run, so interactive HTML (simulations, JSInput problems
+#   in JSChannel mode) keeps working; a bare ``sandbox`` is stricter and also blocks those.
 DEFAULT_ASSET_SANDBOX_POLICY = (
     'sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox '
     'allow-modals allow-downloads'
