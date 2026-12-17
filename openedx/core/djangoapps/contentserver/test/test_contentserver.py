@@ -471,6 +471,25 @@ class ContentStoreToyCourseTest(SharedModuleStoreTestCase):
             resp = self.client.get(self._save_asset('exempted.bin', content_type))
         assert resp['Content-Security-Policy'] == views.DEFAULT_ASSET_SANDBOX_POLICY
 
+    @ddt.data(
+        ({'COURSE_ASSET_SANDBOX_POLICY': 'sandbox allow-same-origin'}, 'text/html'),
+        ({'COURSE_ASSET_SANDBOX_EXEMPT_TYPES': frozenset({'text/html'})}, 'text/html'),
+    )
+    @ddt.unpack
+    def test_bad_setting_is_logged_once_per_value(self, bad_settings, content_type):
+        """
+        A bad setting is still overridden on every request, but logged only once per
+        process, so it cannot flood the logs on a busy asset URL.
+        """
+        url = self._save_asset('logged_once.html', content_type)
+        with patch.object(views, '_LOGGED_SETTING_ERRORS', set()), \
+                patch.object(views.log, 'error') as mock_error, \
+                override_settings(**bad_settings):
+            for _ in range(3):
+                resp = self.client.get(url)
+                assert resp['Content-Security-Policy'] == views.DEFAULT_ASSET_SANDBOX_POLICY
+        assert mock_error.call_count == 1
+
     def test_default_exempt_types_are_all_exemptable(self):
         """Every type in the default exemption list passes the inert-type guard."""
         assert all(views._is_exemptable_type(t) for t in views.DEFAULT_ASSET_SANDBOX_EXEMPT_TYPES)  # pylint: disable=protected-access

@@ -432,6 +432,21 @@ _EXEMPTABLE_TYPES = frozenset({'application/pdf', 'application/x-pdf', 'applicat
 _NEVER_EXEMPT_TYPES = frozenset({'image/svg+xml'})
 
 
+# Bad asset CSP settings already logged by this process. The safe fallback still runs on
+# every request, but assets are among the busiest URLs, so each bad value is logged once
+# instead of on every hit.
+_LOGGED_SETTING_ERRORS = set()
+
+
+def _log_setting_error_once(message, value):
+    """Log ``message % value`` at error level the first time this process sees ``value``."""
+    key = (message, value if isinstance(value, str) else repr(value))
+    if key in _LOGGED_SETTING_ERRORS:
+        return
+    _LOGGED_SETTING_ERRORS.add(key)
+    log.error(message, value)
+
+
 def _is_exemptable_type(content_type):
     """Return True if ``content_type`` is inert enough to be served without the sandbox."""
     if content_type in _NEVER_EXEMPT_TYPES:
@@ -459,7 +474,7 @@ def configured_sandbox_policy():
     policy = getattr(settings, 'COURSE_ASSET_SANDBOX_POLICY', DEFAULT_ASSET_SANDBOX_POLICY)
     if _is_safe_sandbox_policy(policy):
         return policy
-    log.error(
+    _log_setting_error_once(
         "Unsafe COURSE_ASSET_SANDBOX_POLICY %r ignored; using the default sandbox policy instead.", policy
     )
     return DEFAULT_ASSET_SANDBOX_POLICY
@@ -479,7 +494,7 @@ def asset_sandbox_policy(content_type):
     if normalized in exempt:
         if _is_exemptable_type(normalized):
             return None
-        log.error(
+        _log_setting_error_once(
             "COURSE_ASSET_SANDBOX_EXEMPT_TYPES lists %r, which can run script; sandboxing it anyway.", normalized
         )
     return configured_sandbox_policy()
