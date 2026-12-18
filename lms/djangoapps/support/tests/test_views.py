@@ -582,29 +582,33 @@ class SupportViewEnrollmentsTests(SharedModuleStoreTestCase, SupportViewTestCase
         }, data[0])
         assert data[0]['manual_enrollment']['reason'] == 'Support'
 
-    @ddt.data((3, 27), (5, 27))
-    @ddt.unpack
-    def test_query_count(self, order_count, expected_queries):
+    @ddt.data(3, 5)
+    def test_query_count(self, order_count):
         """
         The query count doesn't grow with enrollments: everything is loaded once per request.
         """
         for count in range(order_count):
             self._enroll_with_order(f'ORD-00{count}')
 
-        # For 4 enrollments: 73 before order attributes and manual enrollment changes were batched, 44 before
-        # course overviews, users, course modes and verification deadlines were, 31 before the enrollment API's
-        # per-course mode lookup was skipped.
+        # setUp() creates one order/enrollment
+        total_order_count = order_count + 1
+
+        # 6 queries are from the view's own logic, the remainder are boilerplate
+        # from auth, middleware, etc. The important thing is that the number is a constant -
+        # independent of the number of enrollments
+        total_expected_queries = 27
         logger_name = 'lms.djangoapps.support.views.enrollments'
-        with self.assertNumQueries(expected_queries), self.assertLogs(logger_name, 'INFO') as logs:
+        with self.assertNumQueries(total_expected_queries), self.assertLogs(logger_name, 'INFO') as logs:
             response = self.client.get(self.url)
 
         assert response.status_code == 200
-        assert len(json.loads(response.content.decode('utf-8'))) == order_count + 1
+        assert len(json.loads(response.content.decode('utf-8'))) == total_order_count
+
         # The logged count leaves out authentication and the user lookup.
-        enrollment_count = order_count + 1
+        # Again, this view does a constant number of queries (6 of them)
         assert logs.output == [
             f'INFO:{logger_name}:Support enrollment list for user {self.student.id}: '
-            f'{enrollment_count} enrollments, {enrollment_count} returned, 6 queries'
+            f'{total_order_count} enrollments, {total_order_count} returned, 6 queries'
         ]
 
     @disable_signal(signals, 'post_save')
