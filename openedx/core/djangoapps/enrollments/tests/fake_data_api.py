@@ -26,7 +26,7 @@ _VERIFIED_MODE_EXPIRED = []
 
 
 # pylint: disable=unused-argument
-def get_course_enrollments(student_id, include_inactive=False):
+def get_course_enrollments(student_id, include_inactive=False, include_course_modes=True):
     """Stubbed out Enrollment data request."""
     return _ENROLLMENTS
 

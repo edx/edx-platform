@@ -582,19 +582,34 @@ class SupportViewEnrollmentsTests(SharedModuleStoreTestCase, SupportViewTestCase
         }, data[0])
         assert data[0]['manual_enrollment']['reason'] == 'Support'
 
-    def test_query_count(self):
+    @ddt.data(3, 5)
+    def test_query_count(self, order_count):
         """
-        Order attributes and manual enrollment changes are loaded once per request, not per enrollment.
+        The query count doesn't grow with enrollments: everything is loaded once per request.
         """
-        for count in range(3):
+        for count in range(order_count):
             self._enroll_with_order(f'ORD-00{count}')
 
-        # 73 before order attributes and manual enrollment changes were batched.
-        with self.assertNumQueries(44):
+        # setUp() creates one order/enrollment
+        total_order_count = order_count + 1
+
+        # 6 queries are from the view's own logic, the remainder are boilerplate
+        # from auth, middleware, etc. The important thing is that the number is a constant -
+        # independent of the number of enrollments
+        total_expected_queries = 27
+        logger_name = 'lms.djangoapps.support.views.enrollments'
+        with self.assertNumQueries(total_expected_queries), self.assertLogs(logger_name, 'INFO') as logs:
             response = self.client.get(self.url)
 
         assert response.status_code == 200
-        assert len(json.loads(response.content.decode('utf-8'))) == 4
+        assert len(json.loads(response.content.decode('utf-8'))) == total_order_count
+
+        # The logged count leaves out authentication and the user lookup.
+        # Again, this view does a constant number of queries (6 of them)
+        assert logs.output == [
+            f'INFO:{logger_name}:Support enrollment list for user {self.student.id}: '
+            f'{total_order_count} enrollments, {total_order_count} returned, 6 queries'
+        ]
 
     @disable_signal(signals, 'post_save')
     @ddt.data('username', 'email')

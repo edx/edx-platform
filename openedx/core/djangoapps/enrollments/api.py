@@ -74,7 +74,7 @@ def get_verified_enrollments(username, include_inactive=False):
     return list(enrollments)
 
 
-def get_enrollments(username, include_inactive=False):
+def get_enrollments(username, include_inactive=False, include_course_modes=True):
     """Retrieves all the courses a user is enrolled in.
 
     Takes a user and retrieves all relative enrollments. Includes information regarding how the user is enrolled
@@ -83,6 +83,7 @@ def get_enrollments(username, include_inactive=False):
     Args:
         username: The username of the user we want to retrieve course enrollment information for.
         include_inactive (bool): Determines whether inactive enrollments will be included
+        include_course_modes (bool): False leaves each course's course_modes empty, for callers that load them in bulk
 
     Returns:
         A list of enrollment information for the given user.
@@ -149,7 +150,7 @@ def get_enrollments(username, include_inactive=False):
         ]
 
     """
-    return _data_api().get_course_enrollments(username, include_inactive)
+    return _data_api().get_course_enrollments(username, include_inactive, include_course_modes)
 
 
 def get_enrollment(username, course_id):

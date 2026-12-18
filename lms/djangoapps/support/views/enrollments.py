@@ -6,7 +6,7 @@ from collections import defaultdict
 
 import markupsafe
 from django.contrib.auth.models import User  # lint-amnesty, pylint: disable=imported-auth-user
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import Q
 from django.http import HttpResponseBadRequest
 from django.urls import reverse
@@ -80,30 +80,55 @@ class EnrollmentSupportListView(GenericAPIView):
         except User.DoesNotExist:
             return JsonResponse([])
 
-        order_number = request.GET.get('order_number')
-        order_attributes = self.get_order_attributes(user)
-        manual_enrollments = self.get_manual_enrollments(user)
-        enrollments = []
+        query_count = 0
 
-        for enrollment in get_enrollments(user.username, include_inactive=True):
-            # Folds the course_details field up into the main JSON object.
-            enrollment.update(**enrollment.pop('course_details'))
-            order = order_attributes.get(enrollment['course_id'], {})
-            if order_number and order.get('order_number') != order_number:
-                continue
-            course_key = CourseKey.from_string(enrollment['course_id'])
-            # Get the all courses modes and replace with existing modes.
-            enrollment['course_modes'] = self.get_course_modes(course_key)
-            # Add the price of the course's verified mode.
-            self.include_verified_mode_info(enrollment, course_key)
-            # Add order number and source system associated with the enrollment if available
-            enrollment['order_number'] = order.get('order_number', '')
-            enrollment['source_system'] = order.get('source_system', '')
-            # Add manual enrollment history, if it exists
-            enrollment['manual_enrollment'] = manual_enrollments.get(enrollment['course_id'], {})
-            enrollments.append(enrollment)
+        def count_query(execute, sql, params, many, context):
+            nonlocal query_count
+            query_count += 1
+            return execute(sql, params, many, context)
 
-        enrollments, _ = SupportEnrollmentDataRequested.run_filter(enrollments_data=enrollments, user=user)
+        # Counts this request's queries without DEBUG, to confirm in prod that they no longer grow per enrollment.
+        with connection.execute_wrapper(count_query):
+            order_number = request.GET.get('order_number')
+            order_attributes = self.get_order_attributes(user)
+            manual_enrollments = self.get_manual_enrollments(user)
+            # get_course_modes_by_course below loads every course's modes in one query.
+            all_enrollments = get_enrollments(user.username, include_inactive=True, include_course_modes=False)
+            enrollment_count = len(all_enrollments)
+            for enrollment in all_enrollments:
+                # Folds the course_details field up into the main JSON object.
+                enrollment.update(**enrollment.pop('course_details'))
+            if order_number:
+                all_enrollments = [
+                    enrollment for enrollment in all_enrollments
+                    if order_attributes.get(enrollment['course_id'], {}).get('order_number') == order_number
+                ]
+            course_keys = [CourseKey.from_string(enrollment['course_id']) for enrollment in all_enrollments]
+            course_modes = self.get_course_modes_by_course(course_keys)
+            verification_deadlines = dict(
+                VerificationDeadline.objects.filter(course_key__in=course_keys).values_list('course_key', 'deadline')
+            )
+            enrollments = []
+
+            for enrollment, course_key in zip(all_enrollments, course_keys):
+                order = order_attributes.get(enrollment['course_id'], {})
+                # Get the all courses modes and replace with existing modes.
+                enrollment['course_modes'] = course_modes[course_key]
+                # Add the price of the course's verified mode.
+                self.include_verified_mode_info(enrollment, verification_deadlines.get(course_key))
+                # Add order number and source system associated with the enrollment if available
+                enrollment['order_number'] = order.get('order_number', '')
+                enrollment['source_system'] = order.get('source_system', '')
+                # Add manual enrollment history, if it exists
+                enrollment['manual_enrollment'] = manual_enrollments.get(enrollment['course_id'], {})
+                enrollments.append(enrollment)
+
+            enrollments, _ = SupportEnrollmentDataRequested.run_filter(enrollments_data=enrollments, user=user)
+
+        logger.info(
+            'Support enrollment list for user %s: %d enrollments, %d returned, %d queries',
+            user.id, enrollment_count, len(enrollments), query_count,
+        )
 
         return JsonResponse(enrollments)
 
@@ -217,14 +242,14 @@ class EnrollmentSupportListView(GenericAPIView):
             return HttpResponseBadRequest(str(err))
 
     @staticmethod
-    def include_verified_mode_info(enrollment_data, course_key):
+    def include_verified_mode_info(enrollment_data, verification_deadline):
         """
-        Add information about the verified mode for the given
-        `course_key`, if that course has a verified mode.
+        Add information about the verified mode of the enrollment's
+        course, if that course has a verified mode.
 
         Args:
           enrollment_data (dict): Dictionary representing a single enrollment.
-          course_key (CourseKey): The course which this enrollment belongs to.
+          verification_deadline (datetime): The course's verification deadline, or None.
 
         Returns:
           None
@@ -234,7 +259,7 @@ class EnrollmentSupportListView(GenericAPIView):
             if mode['slug'] == CourseMode.VERIFIED:
                 enrollment_data['verified_price'] = mode['min_price']
                 enrollment_data['verified_upgrade_deadline'] = mode['expiration_datetime']
-                enrollment_data['verification_deadline'] = VerificationDeadline.deadline_for_course(course_key)
+                enrollment_data['verification_deadline'] = verification_deadline
 
     @staticmethod
     def get_order_attributes(user):
@@ -287,6 +312,27 @@ class EnrollmentSupportListView(GenericAPIView):
         return {
             course_id: ManualEnrollmentSerializer(instance=audit).data
             for course_id, audit in latest_audits.items()
+        }
+
+    @staticmethod
+    def get_course_modes_by_course(course_keys):
+        """
+        Returns every mode, expired ones included, for each of the given courses, in one query.
+
+        Matches ``get_course_modes`` for each course, including the default mode for a course without modes.
+
+        Args:
+          course_keys (list of CourseKey): The courses to load modes for.
+
+        Returns:
+          dict: ``{course_key: list}``, each value a list of ``ModeSerializer`` serializations.
+        """
+        course_modes = defaultdict(list)
+        for mode in CourseMode.objects.filter(course_id__in=course_keys):
+            course_modes[mode.course_id].append(ModeSerializer(mode.to_tuple()).data)
+        return {
+            course_key: course_modes.get(course_key) or [ModeSerializer(CourseMode.DEFAULT_MODE).data]
+            for course_key in course_keys
         }
 
     @staticmethod
