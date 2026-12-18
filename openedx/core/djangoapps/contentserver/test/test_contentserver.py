@@ -388,7 +388,114 @@ class ContentStoreToyCourseTest(SharedModuleStoreTestCase):
         """
         resp = self.client.get(self.url_unlocked)
         assert resp.status_code == 200
+        assert resp['Content-Security-Policy'] == views.DEFAULT_ASSET_SANDBOX_POLICY
+        assert resp['X-Content-Type-Options'] == 'nosniff'
+
+    def _save_asset(self, name, content_type, data=b'<html><script>alert(1)</script></html>'):
+        """Store an unlocked asset with the given (uploader-controlled) content type; return its URL."""
+        asset_key = self.course_key.make_asset_key('asset', name)
+        contentstore().save(StaticContent(asset_key, name, content_type, data))
+        return '/' + str(asset_key)
+
+    @ddt.data(
+        ('page.html', 'text/html'),
+        ('page2.html', 'TEXT/HTML; charset=utf-8'),
+        ('page.xhtml', 'application/xhtml+xml'),
+        ('drawing.svg', 'image/svg+xml'),
+        ('feed.xml', 'application/xml'),
+        ('style.xsl', 'text/xsl'),
+        ('mystery.bin', ''),
+        ('typo.png', 'imag/png'),
+        # Browsers may use the last type in a comma-separated list, so this must not
+        # match the image/png exemption.
+        ('mixed.png', 'image/png, text/html'),
+    )
+    @ddt.unpack
+    def test_active_content_types_are_sandboxed(self, name, content_type):
+        """
+        Anything not on the exempt allowlist is sandboxed, including case and parameter
+        variants and empty/unknown types, since the stored type is uploader-controlled.
+        The policy never grants same-origin access.
+        """
+        resp = self.client.get(self._save_asset(name, content_type))
+        assert resp.status_code == 200
+        policy = resp['Content-Security-Policy']
+        assert policy.startswith('sandbox')
+        assert 'allow-same-origin' not in policy
+        assert resp['X-Content-Type-Options'] == 'nosniff'
+
+    @ddt.data(
+        ('handout.pdf', 'application/pdf'),
+        ('photo.png', 'image/png'),
+        ('photo.jpg', 'image/jpeg'),
+        ('lecture.mp3', 'audio/mpeg'),
+        ('clip.mp4', 'video/mp4'),
+        ('font.woff2', 'font/woff2'),
+    )
+    @ddt.unpack
+    def test_inert_content_types_are_not_sandboxed(self, name, content_type):
+        """
+        PDFs (which Chrome's viewer refuses to render when sandboxed) and inert media are
+        served without the sandbox, but still with nosniff.
+        """
+        resp = self.client.get(self._save_asset(name, content_type, data=b'not really media'))
+        assert resp.status_code == 200
+        assert 'Content-Security-Policy' not in resp
+        assert resp['X-Content-Type-Options'] == 'nosniff'
+
+    @override_settings(COURSE_ASSET_SANDBOX_POLICY='sandbox', COURSE_ASSET_SANDBOX_EXEMPT_TYPES=frozenset())
+    def test_sandbox_policy_and_exemptions_are_configurable(self):
+        """Operators can restore the strict upstream behaviour (bare sandbox on every type)."""
+        resp = self.client.get(self._save_asset('strict.pdf', 'application/pdf'))
         assert resp['Content-Security-Policy'] == 'sandbox'
+
+    @ddt.data(
+        'sandbox allow-scripts allow-same-origin',
+        'SANDBOX ALLOW-SAME-ORIGIN',
+        '',
+        None,
+        'default-src *',
+        'sandbox allow-scripts; frame-ancestors *',
+    )
+    def test_unsafe_sandbox_policy_falls_back_to_default(self, policy):
+        """
+        A mistaken COURSE_ASSET_SANDBOX_POLICY that would give assets the LMS origin
+        again (or no sandbox at all) is ignored in favour of the safe default.
+        """
+        with override_settings(COURSE_ASSET_SANDBOX_POLICY=policy):
+            resp = self.client.get(self._save_asset('fallback.html', 'text/html'))
+        assert resp['Content-Security-Policy'] == views.DEFAULT_ASSET_SANDBOX_POLICY
+
+    @ddt.data('text/html', 'image/svg+xml', 'application/xml', 'application/javascript')
+    def test_active_types_cannot_be_exempted(self, content_type):
+        """Listing an active type in COURSE_ASSET_SANDBOX_EXEMPT_TYPES does not unsandbox it."""
+        exempt = views.DEFAULT_ASSET_SANDBOX_EXEMPT_TYPES | {content_type}
+        with override_settings(COURSE_ASSET_SANDBOX_EXEMPT_TYPES=exempt):
+            resp = self.client.get(self._save_asset('exempted.bin', content_type))
+        assert resp['Content-Security-Policy'] == views.DEFAULT_ASSET_SANDBOX_POLICY
+
+    @ddt.data(
+        ({'COURSE_ASSET_SANDBOX_POLICY': 'sandbox allow-same-origin'}, 'text/html'),
+        ({'COURSE_ASSET_SANDBOX_EXEMPT_TYPES': frozenset({'text/html'})}, 'text/html'),
+    )
+    @ddt.unpack
+    def test_bad_setting_is_logged_once_per_value(self, bad_settings, content_type):
+        """
+        A bad setting is still overridden on every request, but logged only once per
+        process, so it cannot flood the logs on a busy asset URL.
+        """
+        url = self._save_asset('logged_once.html', content_type)
+        with patch.object(views, '_LOGGED_SETTING_ERRORS', set()), \
+                patch.object(views.log, 'error') as mock_error, \
+                override_settings(**bad_settings):
+            for _ in range(3):
+                resp = self.client.get(url)
+                assert resp['Content-Security-Policy'] == views.DEFAULT_ASSET_SANDBOX_POLICY
+        assert mock_error.call_count == 1
+
+    def test_default_exempt_types_are_all_exemptable(self):
+        """Every type in the default exemption list passes the inert-type guard."""
+        assert all(views._is_exemptable_type(t) for t in views.DEFAULT_ASSET_SANDBOX_EXEMPT_TYPES)  # pylint: disable=protected-access
 
     @override_waffle_flag(views.ALLOW_UNSAFE_ASSET_RENDERING, active=True)
     def test_asset_sandbox_disabled_when_flag_enabled_globally(self):
@@ -399,6 +506,7 @@ class ContentStoreToyCourseTest(SharedModuleStoreTestCase):
         resp = self.client.get(self.url_unlocked)
         assert resp.status_code == 200
         assert 'Content-Security-Policy' not in resp
+        assert 'X-Content-Type-Options' not in resp
 
     @staticmethod
     def _enable_unsafe_asset_rendering_for(course_key):
@@ -419,6 +527,7 @@ class ContentStoreToyCourseTest(SharedModuleStoreTestCase):
         resp = self.client.get(self.url_unlocked)
         assert resp.status_code == 200
         assert 'Content-Security-Policy' not in resp
+        assert 'X-Content-Type-Options' not in resp
 
     def test_asset_sandbox_unaffected_by_other_course_override(self):
         """
@@ -428,7 +537,106 @@ class ContentStoreToyCourseTest(SharedModuleStoreTestCase):
         self._enable_unsafe_asset_rendering_for(CourseKey.from_string('course-v1:Other+Other+Other'))
         resp = self.client.get(self.url_unlocked)
         assert resp.status_code == 200
-        assert resp['Content-Security-Policy'] == 'sandbox'
+        assert resp['Content-Security-Policy'] == views.DEFAULT_ASSET_SANDBOX_POLICY
+
+    def test_etag_sent(self):
+        """Asset responses carry a strong ETag."""
+        resp = self.client.get(self.url_unlocked)
+        assert resp.status_code == 200
+        assert resp['ETag'].startswith('"')
+
+    def test_if_none_match_unchanged_returns_304_with_headers(self):
+        """
+        Revalidating with the current ETag returns a 304 that repeats the security
+        and caching headers, so the browser's stored copy is refreshed with them.
+        """
+        etag = self.client.get(self.url_unlocked)['ETag']
+        resp = self.client.get(self.url_unlocked, HTTP_IF_NONE_MATCH=etag)
+        assert resp.status_code == 304
+        assert resp['ETag'] == etag
+        assert resp['Content-Security-Policy'] == views.DEFAULT_ASSET_SANDBOX_POLICY
+        assert resp['X-Content-Type-Options'] == 'nosniff'
+        assert resp['Vary'] == 'Origin'
+
+    def test_range_response_carries_security_headers(self):
+        """A 206 partial response gets the same sandbox headers and ETag as a full 200."""
+        etag = self.client.get(self.url_unlocked)['ETag']
+        resp = self.client.get(self.url_unlocked, HTTP_RANGE='bytes=0-9')
+        assert resp.status_code == 206
+        assert resp['ETag'] == etag
+        assert resp['Content-Security-Policy'] == views.DEFAULT_ASSET_SANDBOX_POLICY
+        assert resp['X-Content-Type-Options'] == 'nosniff'
+
+    def test_if_none_match_accepts_weak_and_listed_etags(self):
+        """A proxy may weaken the ETag, and clients may send several; both still match."""
+        etag = self.client.get(self.url_unlocked)['ETag']
+        resp = self.client.get(self.url_unlocked, HTTP_IF_NONE_MATCH=f'"other", W/{etag}')
+        assert resp.status_code == 304
+
+    def test_policy_cutover_invalidates_cached_copies(self):
+        """
+        A copy cached while the opt-out flag was on (no sandbox) is NOT revalidated
+        once the flag is off: the browser gets a full 200 with the sandbox headers.
+        """
+        with override_waffle_flag(views.ALLOW_UNSAFE_ASSET_RENDERING, active=True):
+            cached = self.client.get(self.url_unlocked)
+        assert 'Content-Security-Policy' not in cached
+        resp = self.client.get(self.url_unlocked, HTTP_IF_NONE_MATCH=cached['ETag'])
+        assert resp.status_code == 200
+        assert resp['Content-Security-Policy'] == views.DEFAULT_ASSET_SANDBOX_POLICY
+
+    def test_policy_rollback_invalidates_cached_copies(self):
+        """
+        A copy cached while sandboxed is NOT revalidated after a rollback (flag on
+        again): the browser gets a full 200 without the sandbox headers, since a
+        304 could not remove them.
+        """
+        cached = self.client.get(self.url_unlocked)
+        assert 'Content-Security-Policy' in cached
+        with override_waffle_flag(views.ALLOW_UNSAFE_ASSET_RENDERING, active=True):
+            resp = self.client.get(self.url_unlocked, HTTP_IF_NONE_MATCH=cached['ETag'])
+        assert resp.status_code == 200
+        assert 'Content-Security-Policy' not in resp
+        assert 'X-Content-Type-Options' not in resp
+
+    def test_per_course_override_invalidates_cached_copies(self):
+        """Adding a per-course opt-out override also changes the ETag."""
+        cached = self.client.get(self.url_unlocked)
+        self._enable_unsafe_asset_rendering_for(self.course_key)
+        resp = self.client.get(self.url_unlocked, HTTP_IF_NONE_MATCH=cached['ETag'])
+        assert resp.status_code == 200
+        assert 'Content-Security-Policy' not in resp
+
+    def test_if_modified_since_only_returns_304_when_no_security_headers(self):
+        """
+        Copies cached before ETags existed only send If-Modified-Since. They were
+        stored without security headers, so they stay valid while the opt-out flag
+        is on (no change from today)...
+        """
+        last_modified = self.client.get(self.url_unlocked)['Last-Modified']
+        with override_waffle_flag(views.ALLOW_UNSAFE_ASSET_RENDERING, active=True):
+            resp = self.client.get(self.url_unlocked, HTTP_IF_MODIFIED_SINCE=last_modified)
+        assert resp.status_code == 304
+
+    def test_if_modified_since_only_gets_full_response_when_sandboxed(self):
+        """
+        ...but once security headers apply, they get one full 200 so the browser
+        stores the sandbox headers (and an ETag for later revalidation).
+        """
+        last_modified = self.client.get(self.url_unlocked)['Last-Modified']
+        resp = self.client.get(self.url_unlocked, HTTP_IF_MODIFIED_SINCE=last_modified)
+        assert resp.status_code == 200
+        assert resp['Content-Security-Policy'] == views.DEFAULT_ASSET_SANDBOX_POLICY
+        assert 'ETag' in resp
+
+    def test_if_none_match_takes_precedence_over_if_modified_since(self):
+        """A stale ETag wins over a matching If-Modified-Since (RFC 9110 13.2.2)."""
+        last_modified = self.client.get(self.url_unlocked)['Last-Modified']
+        with override_waffle_flag(views.ALLOW_UNSAFE_ASSET_RENDERING, active=True):
+            resp = self.client.get(
+                self.url_unlocked, HTTP_IF_NONE_MATCH='"stale"', HTTP_IF_MODIFIED_SINCE=last_modified,
+            )
+        assert resp.status_code == 200
 
     @patch('openedx.core.djangoapps.contentserver.models.CourseAssetCacheTtlConfig.get_cache_ttl')
     def test_cache_headers_with_ttl_unlocked(self, mock_get_cache_ttl):

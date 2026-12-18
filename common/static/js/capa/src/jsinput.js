@@ -41,7 +41,6 @@ var JSInput = (function($, undefined) {
             jsinputAttr = function(e) { return $(jsinputContainer).attr(e); },
             iframe = $(elem).find('iframe[name^="iframe_"]').get(0),
             cWindow = iframe.contentWindow,
-            path = iframe.src.substring(0, iframe.src.lastIndexOf('/') + 1),
             // Get the hidden input field to pass to customresponse
             inputField = $(elem).parent().find('input[id^="input_"]'),
             // Get the grade function name
@@ -62,9 +61,20 @@ var JSInput = (function($, undefined) {
         sop = (sop !== 'false');
 
         if (!sop) {
+            // Course assets are served with a CSP sandbox, so the iframe runs in an
+            // opaque origin and its messages arrive with origin "null", not the
+            // asset URL's origin, so the channel has to accept any origin ('*').
+            // That also means outgoing calls (getGrade, getState, setState) are
+            // posted with target origin '*', so never send tokens or personal data
+            // over this channel.
+            // JSChannel checks the source window (`cWindow`) only for incoming
+            // requests and notifications. Replies, the only incoming messages
+            // JSInput uses, are matched by transaction id alone, with no source or
+            // origin check, so another window could forge one. That was already
+            // true before the sandbox; LP-1715 tracks fixing it.
             channel = Channel.build({
                 window: cWindow,
-                origin: path,
+                origin: '*',
                 scope: 'JSInput'
             });
         }

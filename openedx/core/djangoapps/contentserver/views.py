@@ -6,8 +6,10 @@ re-parse the URL to determine which pattern is in effect. We should probably
 have 3 views as entry points.
 """
 import datetime
+import hashlib
 import logging
 
+from django.conf import settings
 from django.http import (
     HttpResponse,
     HttpResponseBadRequest,
@@ -123,13 +125,24 @@ def process_request(request):
         if not is_user_authorized(request, content, loc):
             return HttpResponseForbidden('Unauthorized')
 
+        # Work out the security headers first: they are part of the asset's ETag, so a
+        # change of policy counts as a change of the asset (see ``asset_etag``).
+        security_headers = asset_security_headers(content.content_type, safe_course_key)
+        # .. custom_attribute_name: contentserver.csp_sandboxed
+        # .. custom_attribute_description: True if the asset response (200, 206 or 304) carries
+        #   the Content-Security-Policy sandbox; False if its type is exempt or the
+        #   course_assets.allow_unsafe_asset_rendering flag is on for the course.
+        set_custom_attribute('contentserver.csp_sandboxed', 'Content-Security-Policy' in security_headers)
+
         # Figure out if the client sent us a conditional request, and let them know
         # if this asset has changed since then.
         last_modified_at_str = content.last_modified_at.strftime(HTTP_DATE_FORMAT)
-        if 'HTTP_IF_MODIFIED_SINCE' in request.META:
-            if_modified_since = request.META['HTTP_IF_MODIFIED_SINCE']
-            if if_modified_since == last_modified_at_str:
-                return HttpResponseNotModified()
+        etag = asset_etag(last_modified_at_str, security_headers)
+        if is_not_modified(request, etag, last_modified_at_str, security_headers):
+            response = HttpResponseNotModified()
+            apply_asset_headers(response, security_headers, etag)
+            set_caching_headers(content, loc, response)
+            return response
 
         # *** File streaming within a byte range ***
         # If a Range is provided, parse Range attribute of the request
@@ -195,18 +208,7 @@ def process_request(request):
         response['Accept-Ranges'] = 'bytes'
         response['Content-Type'] = content.content_type
         response['X-Frame-Options'] = 'ALLOW'
-
-        # Serve every course asset under a Content-Security-Policy sandbox.
-        # ``sandbox`` is a document directive: it only takes effect when the asset
-        # is loaded as a document -- a top-level navigation to the asset URL, or an
-        # <iframe>/<object>/<embed> -- which are exactly the contexts where an
-        # uploaded HTML or SVG file would otherwise execute script in the Studio/LMS
-        # origin. There the asset is placed in an opaque origin with scripting
-        # disabled, so it cannot script against the session. The
-        # ``course_assets.allow_unsafe_asset_rendering`` flag disables this
-        # per-course for content that must be migrated first.
-        if not ALLOW_UNSAFE_ASSET_RENDERING.is_enabled(safe_course_key):
-            response['Content-Security-Policy'] = 'sandbox'
+        apply_asset_headers(response, security_headers, etag)
 
         # Set any caching headers, and do any response cleanup needed.  Based on how much
         # middleware we have in place, there's no easy way to use the built-in Django
@@ -215,6 +217,79 @@ def process_request(request):
         set_caching_headers(content, loc, response)
 
         return response
+
+
+def asset_security_headers(content_type, course_key):
+    """
+    Return the security headers to send on a course asset, as a dict.
+
+    Course assets are served under a Content-Security-Policy sandbox.
+    ``sandbox`` is a document directive: it only takes effect when the asset
+    is loaded as a document -- a top-level navigation to the asset URL, or an
+    <iframe>/<object>/<embed> -- which are exactly the contexts where an
+    uploaded HTML or SVG file would otherwise execute script in the Studio/LMS
+    origin. There the asset is placed in an opaque origin, so it cannot read
+    the session, the CSRF cookie, or the parent page. See
+    ``asset_sandbox_policy`` for which types are exempt and why. The
+    ``course_assets.allow_unsafe_asset_rendering`` flag disables this
+    per-course for content that must be migrated first.
+    """
+    if ALLOW_UNSAFE_ASSET_RENDERING.is_enabled(course_key):
+        return {}
+    # The stored Content-Type is whatever the uploader sent, so never let the
+    # browser second-guess it (e.g. sniff a mislabelled file as HTML). This is
+    # behind the same flag because it also stops a mislabelled .js/.css asset
+    # (e.g. stored as text/plain) from loading via <script>/<link>.
+    headers = {'X-Content-Type-Options': 'nosniff'}
+    sandbox_policy = asset_sandbox_policy(content_type)
+    if sandbox_policy:
+        headers['Content-Security-Policy'] = sandbox_policy
+    return headers
+
+
+def asset_etag(last_modified_at_str, security_headers):
+    """
+    Return a strong ETag for an asset that covers its content AND its security headers.
+
+    A browser that revalidates a cached asset and gets a 304 keeps the headers it
+    stored with that asset; a 304 can add or update headers but cannot remove them.
+    So if the ETag only tracked the content, flipping the sandbox flag (or a course
+    override) would never reach browsers that already cached the asset: they would
+    keep the old, unsandboxed headers after a cutover, or the sandboxed ones after a
+    rollback, for as long as the file is unchanged. Folding the headers into the ETag
+    makes any policy change a cache miss, so the browser gets a full 200 with the
+    current headers within one cache TTL.
+    """
+    parts = [last_modified_at_str] + [f'{name}: {value}' for name, value in sorted(security_headers.items())]
+    digest = hashlib.sha256('\n'.join(parts).encode('utf-8')).hexdigest()[:32]
+    return f'"{digest}"'
+
+
+def is_not_modified(request, etag, last_modified_at_str, security_headers):
+    """
+    Return True if the client's cached copy of the asset is still current.
+
+    ``If-None-Match`` takes precedence over ``If-Modified-Since`` (RFC 9110 13.2.2).
+    Copies cached before assets carried an ETag only send ``If-Modified-Since``.
+    Those copies were stored without any security headers, so they are only still
+    current while no security headers apply; otherwise they get a full response.
+    """
+    if_none_match = request.META.get('HTTP_IF_NONE_MATCH')
+    if if_none_match is not None:
+        if if_none_match.strip() == '*':
+            return True
+        # Weak comparison: a proxy that compresses the body may have weakened the ETag.
+        client_etags = {tag.strip().removeprefix('W/') for tag in if_none_match.split(',')}
+        return etag in client_etags
+    if_modified_since = request.META.get('HTTP_IF_MODIFIED_SINCE')
+    return if_modified_since == last_modified_at_str and not security_headers
+
+
+def apply_asset_headers(response, security_headers, etag):
+    """Set the asset's security headers and ETag on a 200, 206 or 304 response."""
+    for name, value in security_headers.items():
+        response[name] = value
+    response['ETag'] = etag
 
 
 def set_caching_headers(content, location, response):
@@ -307,11 +382,13 @@ COURSE_CODE_LIBRARY_DOWNLOAD_ALLOWED = CourseWaffleFlag(
 # .. toggle_implementation: CourseWaffleFlag
 # .. toggle_default: False
 # .. toggle_description: When enabled for a course, allows that course's uploaded
-#   assets to be served WITHOUT the ``Content-Security-Policy: sandbox`` header.
-#   By default (flag off) the contentserver sandboxes every course asset response,
-#   so an uploaded asset (for example an HTML or SVG file with embedded scripts) is
-#   loaded in an opaque origin and cannot execute JavaScript against the Studio/LMS
-#   session, preventing stored XSS and privilege escalation via uploaded assets.
+#   assets to be served WITHOUT the ``Content-Security-Policy`` sandbox and
+#   ``X-Content-Type-Options: nosniff`` headers. By default (flag off) the
+#   contentserver sandboxes every course asset whose type is not in
+#   COURSE_ASSET_SANDBOX_EXEMPT_TYPES, using COURSE_ASSET_SANDBOX_POLICY, so an uploaded
+#   asset (for example an HTML or SVG file with embedded scripts) is loaded in an
+#   opaque origin and cannot use the viewer's Studio/LMS session, preventing stored
+#   XSS and privilege escalation via uploaded assets.
 #   Enable this flag for a specific course only as a temporary measure if that
 #   course has legitimate asset content that breaks under sandboxing, until the
 #   content can be migrated to a safer authoring mechanism.
@@ -322,6 +399,115 @@ COURSE_CODE_LIBRARY_DOWNLOAD_ALLOWED = CourseWaffleFlag(
 ALLOW_UNSAFE_ASSET_RENDERING = CourseWaffleFlag(
     'course_assets.allow_unsafe_asset_rendering', module_name=__name__,
 )
+
+# .. setting_name: COURSE_ASSET_SANDBOX_POLICY
+# .. setting_default: 'sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox
+#   allow-modals allow-downloads'
+# .. setting_description: Content-Security-Policy sent on course assets that are not in
+#   COURSE_ASSET_SANDBOX_EXEMPT_TYPES. It must start with ``sandbox`` and must never include
+#   ``allow-same-origin`` (an unsafe value is ignored and the default used): the opaque origin
+#   is what stops an uploaded file from using the viewer's Studio/LMS session
+#   (GHSA-c6xg-fh3c-vvhh). Scripts may run, so interactive HTML (simulations, JSInput problems
+#   in JSChannel mode) keeps working; a bare ``sandbox`` is stricter and also blocks those.
+DEFAULT_ASSET_SANDBOX_POLICY = (
+    'sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox '
+    'allow-modals allow-downloads'
+)
+
+# .. setting_name: COURSE_ASSET_SANDBOX_EXEMPT_TYPES
+# .. setting_default: application/pdf plus raster image, audio, video and font types
+# .. setting_description: Content types served without the sandbox policy. This is an
+#   allowlist, because the type is uploader-controlled: anything not listed (HTML, SVG, XML,
+#   empty, unknown, or creatively spelled types) stays sandboxed. Entries are compared with
+#   the asset's type lowercased and without parameters, so list them that way (``image/heic``,
+#   not ``Image/HEIC; q=1``). Only image (except SVG), audio, video, font and PDF types can be
+#   exempted; an asset of any other listed type stays sandboxed and an error is logged. PDF
+#   is exempt because
+#   Chrome's PDF viewer refuses to render a sandboxed PDF document, which broke tens of
+#   thousands of course PDF links and embeds when the sandbox was first applied to all types.
+DEFAULT_ASSET_SANDBOX_EXEMPT_TYPES = frozenset({
+    'application/pdf', 'application/x-pdf',
+    'image/png', 'image/jpeg', 'image/pjpeg', 'image/gif', 'image/webp', 'image/avif', 'image/bmp',
+    'image/x-icon', 'image/vnd.microsoft.icon', 'image/tiff',
+    'audio/mpeg', 'audio/mp3', 'audio/mp4', 'audio/x-m4a', 'audio/wav', 'audio/x-wav', 'audio/ogg', 'audio/webm',
+    'video/mp4', 'video/webm', 'video/ogg', 'video/quicktime',
+    'font/woff', 'font/woff2', 'font/ttf', 'font/otf', 'application/font-woff',
+})
+
+
+# Only these kinds of type may ever be exempted from the sandbox, whatever
+# COURSE_ASSET_SANDBOX_EXEMPT_TYPES says: none of them can run script as a document.
+_EXEMPTABLE_TYPE_PREFIXES = ('image/', 'audio/', 'video/', 'font/')
+_EXEMPTABLE_TYPES = frozenset({'application/pdf', 'application/x-pdf', 'application/font-woff'})
+_NEVER_EXEMPT_TYPES = frozenset({'image/svg+xml'})
+
+
+# Bad asset CSP settings already logged by this process. The safe fallback still runs on
+# every request, but assets are among the busiest URLs, so each bad value is logged once
+# instead of on every hit.
+_LOGGED_SETTING_ERRORS = set()
+
+
+def _log_setting_error_once(message, value):
+    """Log ``message % value`` at error level the first time this process sees ``value``."""
+    key = (message, value if isinstance(value, str) else repr(value))
+    if key in _LOGGED_SETTING_ERRORS:
+        return
+    _LOGGED_SETTING_ERRORS.add(key)
+    log.error(message, value)
+
+
+def _is_exemptable_type(content_type):
+    """Return True if ``content_type`` is inert enough to be served without the sandbox."""
+    if content_type in _NEVER_EXEMPT_TYPES:
+        return False
+    return content_type in _EXEMPTABLE_TYPES or content_type.startswith(_EXEMPTABLE_TYPE_PREFIXES)
+
+
+def _is_safe_sandbox_policy(policy):
+    """
+    Return True if ``policy`` still gives the asset an opaque origin: a ``sandbox``
+    directive without ``allow-same-origin``, and no other directives that could undo it.
+    """
+    if not isinstance(policy, str):
+        return False
+    tokens = policy.strip().lower().split()
+    return bool(tokens) and tokens[0] == 'sandbox' and ';' not in policy and 'allow-same-origin' not in tokens
+
+
+def configured_sandbox_policy():
+    """
+    Return COURSE_ASSET_SANDBOX_POLICY, or the safe default if it has been set to
+    something that would reopen GHSA-c6xg-fh3c-vvhh (e.g. empty, not a sandbox, or
+    granting ``allow-same-origin``).
+    """
+    policy = getattr(settings, 'COURSE_ASSET_SANDBOX_POLICY', DEFAULT_ASSET_SANDBOX_POLICY)
+    if _is_safe_sandbox_policy(policy):
+        return policy
+    _log_setting_error_once(
+        "Unsafe COURSE_ASSET_SANDBOX_POLICY %r ignored; using the default sandbox policy instead.", policy
+    )
+    return DEFAULT_ASSET_SANDBOX_POLICY
+
+
+def asset_sandbox_policy(content_type):
+    """
+    Return the Content-Security-Policy value to send for an asset of ``content_type``,
+    or None if the type is exempt from sandboxing.
+
+    An exemption only applies to inert types (see ``_is_exemptable_type``), so a
+    mistaken COURSE_ASSET_SANDBOX_EXEMPT_TYPES entry such as ``text/html`` cannot
+    switch the sandbox off for active content.
+    """
+    exempt = getattr(settings, 'COURSE_ASSET_SANDBOX_EXEMPT_TYPES', DEFAULT_ASSET_SANDBOX_EXEMPT_TYPES)
+    normalized = (content_type or '').split(';', 1)[0].strip().lower()
+    if normalized in exempt:
+        if _is_exemptable_type(normalized):
+            return None
+        _log_setting_error_once(
+            "COURSE_ASSET_SANDBOX_EXEMPT_TYPES lists %r, which can run script; sandboxing it anyway.", normalized
+        )
+    return configured_sandbox_policy()
 
 
 def is_user_authorized(request, content, location):
