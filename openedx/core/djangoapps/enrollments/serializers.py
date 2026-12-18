@@ -58,6 +58,9 @@ class CourseSerializer(serializers.Serializer):  # pylint: disable=abstract-meth
         """
         Retrieve course modes associated with the course.
         """
+        # A caller that loads course modes for all its courses at once skips this per-course query.
+        if not self.context.get("include_course_modes", True):
+            return []
         course_modes = CourseMode.modes_for_course(obj.id, include_expired=self.include_expired, only_selectable=False)
         return [ModeSerializer(mode).data for mode in course_modes]
 

@@ -92,7 +92,8 @@ class EnrollmentSupportListView(GenericAPIView):
             order_number = request.GET.get('order_number')
             order_attributes = self.get_order_attributes(user)
             manual_enrollments = self.get_manual_enrollments(user)
-            all_enrollments = get_enrollments(user.username, include_inactive=True)
+            # get_course_modes_by_course below loads every course's modes in one query.
+            all_enrollments = get_enrollments(user.username, include_inactive=True, include_course_modes=False)
             enrollment_count = len(all_enrollments)
             for enrollment in all_enrollments:
                 # Folds the course_details field up into the main JSON object.

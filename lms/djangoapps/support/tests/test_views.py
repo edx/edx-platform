@@ -582,29 +582,29 @@ class SupportViewEnrollmentsTests(SharedModuleStoreTestCase, SupportViewTestCase
         }, data[0])
         assert data[0]['manual_enrollment']['reason'] == 'Support'
 
-    @ddt.data((3, 31), (5, 33))
+    @ddt.data((3, 27), (5, 27))
     @ddt.unpack
     def test_query_count(self, order_count, expected_queries):
         """
-        Each enrollment adds one query, the enrollment API's course mode lookup. Everything else is loaded once per
-        request.
+        The query count doesn't grow with enrollments: everything is loaded once per request.
         """
         for count in range(order_count):
             self._enroll_with_order(f'ORD-00{count}')
 
         # For 4 enrollments: 73 before order attributes and manual enrollment changes were batched, 44 before
-        # course overviews, users, course modes and verification deadlines were.
+        # course overviews, users, course modes and verification deadlines were, 31 before the enrollment API's
+        # per-course mode lookup was skipped.
         logger_name = 'lms.djangoapps.support.views.enrollments'
         with self.assertNumQueries(expected_queries), self.assertLogs(logger_name, 'INFO') as logs:
             response = self.client.get(self.url)
 
         assert response.status_code == 200
         assert len(json.loads(response.content.decode('utf-8'))) == order_count + 1
-        # The logged count leaves out authentication and the user lookup, and is 6 plus one per enrollment.
+        # The logged count leaves out authentication and the user lookup.
         enrollment_count = order_count + 1
         assert logs.output == [
             f'INFO:{logger_name}:Support enrollment list for user {self.student.id}: '
-            f'{enrollment_count} enrollments, {enrollment_count} returned, {enrollment_count + 6} queries'
+            f'{enrollment_count} enrollments, {enrollment_count} returned, 6 queries'
         ]
 
     @disable_signal(signals, 'post_save')

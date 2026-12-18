@@ -33,7 +33,7 @@ from common.djangoapps.student.role_helpers import get_course_roles
 log = logging.getLogger(__name__)
 
 
-def get_course_enrollments(username, include_inactive=False):
+def get_course_enrollments(username, include_inactive=False, include_course_modes=True):
     """Retrieve a list representing all aggregated data for a user's course enrollments.
 
     Construct a representation of all course enrollment data for a specific user.
@@ -41,6 +41,7 @@ def get_course_enrollments(username, include_inactive=False):
     Args:
         username: The name of the user to retrieve course enrollment information for.
         include_inactive (bool): Determines whether inactive enrollments will be included
+        include_course_modes (bool): False leaves each course's course_modes empty, for callers that load them in bulk
 
 
     Returns:
@@ -56,7 +57,9 @@ def get_course_enrollments(username, include_inactive=False):
     if not include_inactive:
         qset = qset.filter(is_active=True)
 
-    enrollments = CourseEnrollmentSerializer(qset, many=True).data
+    enrollments = CourseEnrollmentSerializer(
+        qset, many=True, context={"include_course_modes": include_course_modes}
+    ).data
 
     # Find deleted courses and filter them out of the results
     deleted = []
