@@ -245,6 +245,35 @@ class StudentDashboardTests(SharedModuleStoreTestCase, MilestonesTestCaseMixin, 
         response = self.client.get(self.path)
         self.assertRedirects(response, settings.LEARNER_HOME_MICROFRONTEND_URL, fetch_redirect_response=False)
 
+    @ddt.data(
+        # (setting, incoming query string, expected redirect)
+        ('http://learner-home-mfe', '_gl=1*abc*_ga*MTIz', 'http://learner-home-mfe?_gl=1*abc*_ga*MTIz'),
+        (
+            'http://learner-home-mfe/',
+            'utm_source=email&utm_campaign=welcome',
+            'http://learner-home-mfe/?utm_source=email&utm_campaign=welcome',
+        ),
+        (
+            'http://learner-home-mfe/?app=discussion',
+            'showNotifications=true',
+            'http://learner-home-mfe/?app=discussion&showNotifications=true',
+        ),
+        ('http://learner-home-mfe', 'tag=a&tag=b', 'http://learner-home-mfe?tag=a&tag=b'),
+    )
+    @ddt.unpack
+    @patch('common.djangoapps.student.views.dashboard.learner_home_mfe_enabled')
+    def test_redirect_to_learner_home_keeps_query_string(
+        self, setting_url, query_string, expected_url, mock_learner_home_mfe_enabled
+    ):
+        """
+        The redirect to the learner home MFE keeps the incoming query string (e.g. analytics and
+        campaign parameters), merged with any query string already in the setting.
+        """
+        mock_learner_home_mfe_enabled.return_value = True
+        with override_settings(LEARNER_HOME_MICROFRONTEND_URL=setting_url):
+            response = self.client.get(f'{self.path}?{query_string}')
+        self.assertRedirects(response, expected_url, fetch_redirect_response=False)
+
     def test_course_cert_available_message_after_course_end(self):
         course_key = CourseKey.from_string('course-v1:edX+DemoX+Demo_Course')
         course = CourseOverviewFactory.create(
