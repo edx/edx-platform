@@ -14,6 +14,7 @@ import pytest
 import pytz
 from django.conf import settings
 from django.contrib.staticfiles.storage import staticfiles_storage
+from django.core.cache import cache
 from django.test import override_settings
 from django.urls import reverse
 from edx_toggles.toggles import WaffleSwitch
@@ -26,8 +27,11 @@ from edxval.api import (
     get_transcript_preferences,
 )
 from rest_framework import status
-from rest_framework.test import APIClient
+from rest_framework.request import Request
+from rest_framework.test import APIClient, APIRequestFactory
+from rest_framework.throttling import UserRateThrottle
 
+from cms.djangoapps.contentstore.rest_api.v1.views.videos import VideoDownloadThrottle
 from cms.djangoapps.contentstore.tests.utils import CourseTestCase
 from cms.djangoapps.contentstore.utils import reverse_course_url
 from cms.djangoapps.contentstore.video_storage_handlers import (
@@ -507,12 +511,30 @@ class VideoDownloadViewTest(CourseTestCase):
         The throttle behaviour itself is DRF's responsibility; we just
         confirm the throttle is attached and the rate is non-null.
         """
-        from cms.djangoapps.contentstore.rest_api.v1.views.videos import (
-            VideoDownloadThrottle,
-            VideoDownloadView,
-        )
+        from cms.djangoapps.contentstore.rest_api.v1.views.videos import VideoDownloadView
         assert VideoDownloadThrottle in VideoDownloadView.throttle_classes
         assert VideoDownloadThrottle.rate is not None
+
+    def test_rate_limit_not_shared_with_other_user_throttles(self):
+        """
+        The download throttle keeps its own request history. Requests counted
+        by another throttle in DRF's default ``user`` scope don't use up the
+        download limit, and that throttle's shorter window doesn't trim the
+        download history.
+        """
+        class OtherUserThrottle(UserRateThrottle):
+            rate = '1000/minute'
+
+        request = Request(APIRequestFactory().put(self.url))
+        request.user = self.user
+        download_throttle = VideoDownloadThrottle()
+        other_throttle = OtherUserThrottle()
+        assert download_throttle.get_cache_key(request, None) != other_throttle.get_cache_key(request, None)
+
+        cache.clear()
+        for _ in range(download_throttle.num_requests):
+            assert other_throttle.allow_request(request, None)
+        assert VideoDownloadThrottle().allow_request(request, None)
 
     @patch("openedx.core.lib.url_utils.requests.get")
     def test_zip_entry_left_alone_when_content_type_unknown(self, mock_get):
