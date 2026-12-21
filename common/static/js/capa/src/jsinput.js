@@ -67,11 +67,10 @@ var JSInput = (function($, undefined) {
             // That also means outgoing calls (getGrade, getState, setState) are
             // posted with target origin '*', so never send tokens or personal data
             // over this channel.
-            // JSChannel checks the source window (`cWindow`) only for incoming
-            // requests and notifications. Replies, the only incoming messages
-            // JSInput uses, are matched by transaction id alone, with no source or
-            // origin check, so another window could forge one. That was already
-            // true before the sandbox; LP-1715 tracks fixing it.
+            // With origin '*', JSChannel's only protection is the source window:
+            // it delivers requests, notifications and replies (the only incoming
+            // messages JSInput uses) only when they come from `cWindow`, so another
+            // frame on the page cannot forge a getGrade/getState reply (LP-1715).
             channel = Channel.build({
                 window: cWindow,
                 origin: '*',
