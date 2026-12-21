@@ -48,6 +48,20 @@ See https://github.com/adobe-type-tools/cmap-resources
     ## so that pdf-analytics.js's Logger.log() POSTs land at the correct
     ## /event endpoint (prefixed for multi-tenant deployments).
     <meta name="path_prefix" content="${EDX_ROOT_URL}" />
+    ## openedx: the <base href> above points at STATIC_URL, which is often a
+    ## CDN on another origin. Root-relative AJAX URLs such as Logger's
+    ## `/event` would then resolve against the CDN and every textbook.pdf.*
+    ## event would be lost, so make the prefix absolute on the page's own
+    ## origin. Read from the live page so no server-side host or scheme
+    ## detection is involved; an already-absolute prefix is left alone.
+    <script>
+    (function (meta) {
+      var prefix = meta ? (meta.getAttribute('content') || '') : null;
+      if (prefix !== null && (prefix === '' || prefix.charAt(0) === '/')) {
+        meta.setAttribute('content', window.location.origin + prefix);
+      }
+    })(document.querySelector('meta[name="path_prefix"]'));
+    </script>
     ## openedx: chapter title for the iframe document; falls back to empty
     ## when the textbook has no chapters configured.
     <title>${current_chapter['title'] if current_chapter else ''}</title>
@@ -1250,6 +1264,44 @@ See https://github.com/adobe-type-tools/cmap-resources
     ## `window.PDFViewerApplication` and opens an object.)
     <script>
     (function () {
+      // Viewer options that must be in place before pdf.js's run() starts.
+      // pdf.js fires `webviewerloaded` just before run(), on the parent
+      // document when it is same-origin (our embed) and on this document
+      // otherwise.
+      //
+      // defaultUrl: with no `file=` in the URL, run() falls back to its
+      //   built-in demo PDF (not vendored here) and opens it. That open
+      //   would race the openUrl() below: whichever runs last wins, so the
+      //   chapter could be cancelled in favour of a 404 "Missing PDF file."
+      //   page. Clearing it makes this shim the only thing that opens a
+      //   document.
+      // workerSrc: pdf.js decides whether the worker is same-origin by
+      //   resolving the relative default against window.location, but
+      //   `new Worker()` resolves it against <base href> (STATIC_URL). When
+      //   STATIC_URL is a CDN on another origin the Worker constructor
+      //   throws and pdf.js silently parses every PDF on the main thread
+      //   ("Setting up fake worker."). An absolute URL makes pdf.js take
+      //   its cross-origin worker path instead.
+      // enableScripting: running JavaScript embedded in PDFs needs
+      //   build/pdf.sandbox.mjs, which is deliberately not vendored (see
+      //   scripts/refresh-pdfjs-vendor.sh). Turn it off so pdf.js doesn't
+      //   request the missing file on every PDF that contains scripts.
+      function configureViewer(event) {
+        var options = window.PDFViewerApplicationOptions;
+        if (!options || !event.detail || event.detail.source !== window) {
+          return;
+        }
+        options.set('defaultUrl', '');
+        options.set('workerSrc', new URL('../build/pdf.worker.mjs', document.baseURI).href);
+        options.set('enableScripting', false);
+      }
+      document.addEventListener('webviewerloaded', configureViewer);
+      try {
+        window.parent.document.addEventListener('webviewerloaded', configureViewer);
+      } catch (e) {
+        // Cross-origin parent: pdf.js dispatches on this document instead.
+      }
+
       function withViewer(cb) {
         var app = window.PDFViewerApplication;
         if (!app || !app.initializedPromise) {
