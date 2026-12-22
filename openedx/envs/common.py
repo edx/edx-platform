@@ -1866,6 +1866,25 @@ CODE_JAIL_REST_SERVICE_CONNECT_TIMEOUT = 0.5  # time in seconds
 #   codejail remote service endpoint.
 CODE_JAIL_REST_SERVICE_READ_TIMEOUT = 3.5  # time in seconds
 
+# .. setting_name: CODE_JAIL_DARKLAUNCH_REST_SERVICE_HOST
+# .. setting_default: None
+# .. setting_description: A second codejail service to compare with CODE_JAIL_REST_SERVICE_HOST, for example
+#   one with a newer sandbox Python. Its results are only compared and logged, never returned to users.
+#   Used only when ENABLE_CODEJAIL_REST_SERVICE is True.
+CODE_JAIL_DARKLAUNCH_REST_SERVICE_HOST = None
+
+# .. setting_name: CODE_JAIL_DARKLAUNCH_REST_SERVICE_READ_TIMEOUT
+# .. setting_default: 2
+# .. setting_description: Set the number of seconds LMS/CMS will wait for the darklaunch codejail service.
+#   The call happens after the primary one, in the same request, so this bounds the added wait.
+CODE_JAIL_DARKLAUNCH_REST_SERVICE_READ_TIMEOUT = 2  # time in seconds
+
+# .. setting_name: CODE_JAIL_DARKLAUNCH_SAMPLE_PERCENTAGE
+# .. setting_default: 0
+# .. setting_description: Percentage (0 to 100) of codejail service calls that are also sent to
+#   CODE_JAIL_DARKLAUNCH_REST_SERVICE_HOST. 0 turns the comparison off.
+CODE_JAIL_DARKLAUNCH_SAMPLE_PERCENTAGE = 0
+
 ####################### Locale/Internationalization ########################
 
 # Locale/Internationalization

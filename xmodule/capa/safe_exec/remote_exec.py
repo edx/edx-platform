@@ -5,15 +5,15 @@ Helper methods related to safe exec.
 import json
 import logging
 from importlib import import_module
-import requests
 
+import requests
 from codejail.safe_exec import SafeExecException, json_safe
 from django.conf import settings
+from django.utils.translation import gettext as _
 from edx_toggles.toggles import SettingToggle
-from requests.exceptions import RequestException, HTTPError
+from requests.exceptions import HTTPError, RequestException
 from simplejson import JSONDecodeError
 
-from django.utils.translation import gettext as _
 from .exceptions import CodejailServiceParseError, CodejailServiceStatusError, CodejailServiceUnavailable
 
 log = logging.getLogger(__name__)
@@ -58,6 +58,19 @@ def is_codejail_in_darklaunch():
     return not is_codejail_rest_service_enabled() and ENABLE_CODEJAIL_DARKLAUNCH.is_enabled()
 
 
+def is_codejail_in_remote_darklaunch():
+    """
+    Returns whether a second codejail service should be compared with the primary one.
+
+    Requires ENABLE_CODEJAIL_REST_SERVICE, a darklaunch host and a sample percentage above 0.
+    """
+    return bool(
+        is_codejail_rest_service_enabled()
+        and settings.CODE_JAIL_DARKLAUNCH_REST_SERVICE_HOST
+        and settings.CODE_JAIL_DARKLAUNCH_SAMPLE_PERCENTAGE > 0
+    )
+
+
 def get_remote_exec(*args, **kwargs):
     """Get remote exec function based on setting and executes it."""
     remote_exec_function_name = settings.CODE_JAIL_REST_SERVICE_REMOTE_EXEC
@@ -76,20 +89,22 @@ def get_codejail_rest_service_endpoint():
     return f"{settings.CODE_JAIL_REST_SERVICE_HOST}/api/v0/code-exec"
 
 
-def send_safe_exec_request_v0(data):
+def send_safe_exec_request_v0(data, host=None, read_timeout=None):
     """
     Sends a request to a codejail api service forwarding required code and files.
     Arguments:
         data: Dict containing code and other parameters
             required for jailed code execution.
             It also includes extra_files (python_lib.zip) required by the codejail execution.
+        host: Codejail service to call instead of CODE_JAIL_REST_SERVICE_HOST.
+        read_timeout: Seconds to wait instead of CODE_JAIL_REST_SERVICE_READ_TIMEOUT.
     Returns:
         Response received from codejail api service
     """
     globals_dict = data["globals_dict"]
     extra_files = data.pop("extra_files")
 
-    codejail_service_endpoint = get_codejail_rest_service_endpoint()
+    codejail_service_endpoint = f"{host}/api/v0/code-exec" if host else get_codejail_rest_service_endpoint()
 
     # In rare cases an XBlock might introduce `bytes` objects (or other
     # non-JSON-serializable objects) into the globals dict. The codejail service
@@ -111,12 +126,19 @@ def send_safe_exec_request_v0(data):
             codejail_service_endpoint,
             files=extra_files,
             data={'payload': payload},
-            timeout=(settings.CODE_JAIL_REST_SERVICE_CONNECT_TIMEOUT, settings.CODE_JAIL_REST_SERVICE_READ_TIMEOUT)
+            timeout=(
+                settings.CODE_JAIL_REST_SERVICE_CONNECT_TIMEOUT,
+                read_timeout or settings.CODE_JAIL_REST_SERVICE_READ_TIMEOUT,
+            )
         )
 
     except RequestException as err:
-        log.error("Failed to connect to codejail api service: url=%s, params=%s",
-                  codejail_service_endpoint, str(payload))
+        if host:
+            # A secondary (darklaunch) service being down must not flood the error logs with course code.
+            log.warning("Failed to connect to codejail api service: url=%s", codejail_service_endpoint)
+        else:
+            log.error("Failed to connect to codejail api service: url=%s, params=%s",
+                      codejail_service_endpoint, str(payload))
         raise CodejailServiceUnavailable(_(
             "Codejail API Service is unavailable. "
             "Please try again in a few minutes."

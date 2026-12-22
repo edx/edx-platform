@@ -16,7 +16,7 @@ from codejail.django_integration import ConfigureCodeJailMiddleware
 from codejail.safe_exec import SafeExecException
 from django.conf import settings
 from django.core.exceptions import MiddlewareNotUsed
-from django.test import override_settings
+from django.test import SimpleTestCase, override_settings
 from six import unichr
 from six.moves import range
 
@@ -724,3 +724,101 @@ class TestRealProblems(unittest.TestCase):  # lint-amnesty, pylint: disable=miss
         g = {}
         safe_exec(code, g)
         assert 'aVAP' in g
+
+
+@override_settings(
+    ENABLE_CODEJAIL_REST_SERVICE=True,
+    CODE_JAIL_DARKLAUNCH_REST_SERVICE_HOST='http://darklaunch',
+    CODE_JAIL_DARKLAUNCH_REST_SERVICE_READ_TIMEOUT=1,
+    CODE_JAIL_DARKLAUNCH_SAMPLE_PERCENTAGE=100,
+)
+@patch('xmodule.capa.safe_exec.safe_exec.send_safe_exec_request_v0')
+@patch('xmodule.capa.safe_exec.safe_exec.get_remote_exec')
+class TestCodeJailRemoteDarkLaunch(SimpleTestCase):
+    """
+    Test comparing the primary codejail service with a second one.
+    """
+
+    @staticmethod
+    def respond(value):
+        """
+        Make a fake service call that sets `out` and records the input it was given.
+        """
+        def fake(data, **kwargs):
+            fake.seen = copy.deepcopy(data['globals_dict'])
+            fake.extra_files = data.pop('extra_files')
+            data['globals_dict']['out'] = value
+            return (None, None)
+        return fake
+
+    def run_code(self, globals_dict):
+        """
+        Run safe_exec and return the mocked logger.
+        """
+        with patch('xmodule.capa.safe_exec.safe_exec.log') as mock_log:
+            safe_exec('out = 1', globals_dict, extra_files=[('python_lib.zip', b'zip')], slug='hw1')
+        return mock_log
+
+    def test_returns_primary_result_and_logs_mismatch(self, mock_primary, mock_second):
+        mock_primary.side_effect = primary = self.respond('old')
+        mock_second.side_effect = second = self.respond('new')
+
+        globals_dict = {'in': (1, 2)}
+        mock_log = self.run_code(globals_dict)
+
+        assert globals_dict['out'] == 'old'
+        assert second.seen == {'in': [1, 2]}
+        assert second.extra_files == primary.extra_files == [('python_lib.zip', b'zip')]
+        assert mock_second.call_args.kwargs == {'host': 'http://darklaunch', 'read_timeout': 1}
+        assert 'darklaunch had mismatch' in mock_log.info.call_args.args[0]
+
+    def test_no_log_when_results_match(self, mock_primary, mock_second):
+        mock_primary.side_effect = self.respond('same')
+        mock_second.side_effect = self.respond('same')
+
+        mock_log = self.run_code({'in': (1, 2)})
+
+        mock_log.info.assert_not_called()
+        mock_log.exception.assert_not_called()
+
+    def test_second_service_failure_is_not_raised(self, mock_primary, mock_second):
+        mock_primary.side_effect = self.respond('old')
+        mock_second.side_effect = RuntimeError('down')
+
+        globals_dict = {}
+        mock_log = self.run_code(globals_dict)
+
+        assert globals_dict['out'] == 'old'
+        assert 'darklaunch had unexpected exception' in mock_log.info.call_args.args[0]
+
+    def test_primary_error_is_raised_after_comparing(self, mock_primary, mock_second):
+        mock_primary.return_value = ('boom', SafeExecException('boom'))
+        mock_second.return_value = ('boom', SafeExecException('boom'))
+
+        with pytest.raises(SafeExecException):
+            safe_exec('raise ValueError()', {}, slug='hw1')
+
+        assert mock_second.called
+
+    @override_settings(CODE_JAIL_DARKLAUNCH_SAMPLE_PERCENTAGE=0)
+    def test_off_when_percentage_is_zero(self, mock_primary, mock_second):
+        mock_primary.return_value = (None, None)
+        safe_exec('a = 1', {})
+        mock_second.assert_not_called()
+
+    @override_settings(CODE_JAIL_DARKLAUNCH_REST_SERVICE_HOST=None)
+    def test_off_without_a_second_host(self, mock_primary, mock_second):
+        mock_primary.return_value = (None, None)
+        safe_exec('a = 1', {})
+        mock_second.assert_not_called()
+
+    @override_settings(CODE_JAIL_DARKLAUNCH_SAMPLE_PERCENTAGE=10)
+    def test_sampling(self, mock_primary, mock_second):
+        mock_primary.return_value = (None, None)
+        mock_second.return_value = (None, None)
+
+        with patch('xmodule.capa.safe_exec.safe_exec.random.random', side_effect=[0.05, 0.5]):
+            safe_exec('a = 1', {})
+            safe_exec('a = 1', {})
+
+        assert mock_second.call_count == 1
