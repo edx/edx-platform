@@ -6,6 +6,7 @@ import ddt
 
 from unittest.mock import patch
 
+from django.template.loader import render_to_string
 from edx_toggles.toggles.testutils import override_waffle_flag
 
 from common.djangoapps.student.tests.factories import UserFactory
@@ -456,6 +457,32 @@ class TestImmediateEmail(ModuleStoreTestCase):
                 send_notifications([self.user.id], str(self.course.id), 'discussion',
                                    'new_discussion_post', context, 'http://test.url')
         assert mock_func.call_count == 1
+
+    @patch('edx_ace.ace.send')
+    def test_email_title_markup_is_escaped(self, mock_func):
+        """
+        Tests a learner-set post title is shown as text, not markup, in the immediate email
+        """
+        self.preference.email = True
+        self.preference.email_cadence = EmailCadence.IMMEDIATELY
+        self.preference.save()
+        title = '<a href="https://example.com">Click</a><style>body{color:red}</style>Test'
+        context = {
+            'username': 'User',
+            'post_title': title,
+        }
+        with override_waffle_flag(ENABLE_NOTIFICATIONS, True):
+            with override_waffle_flag(ENABLE_EMAIL_NOTIFICATIONS, True):
+                send_notifications([self.user.id], str(self.course.id), 'discussion',
+                                   'new_discussion_post', context, 'http://test.url')
+        assert mock_func.call_count == 1
+        message = mock_func.call_args[0][0]
+        assert title in message.context['content_title']
+        body = render_to_string('notifications/edx_ace/immediate_email/email/body.html', message.context)
+        assert '<style>body{color:red}</style>' not in body
+        assert '<a href="https://example.com">' not in body
+        assert '&lt;a href=&quot;https://example.com&quot;&gt;Click&lt;/a&gt;' in body
+        assert '&lt;style&gt;body{color:red}&lt;/style&gt;Test' in body
 
     @patch('edx_ace.ace.send')
     def test_email_not_sent_when_cadence_is_not_immediate(self, mock_func):
