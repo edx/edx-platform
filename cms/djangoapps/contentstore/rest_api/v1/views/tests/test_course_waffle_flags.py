@@ -41,6 +41,7 @@ class CourseWaffleFlagsViewTest(CourseTestCase):
         "enable_course_optimizer_extended_checks": False,
         "enable_unit_expanded_view": False,
         "enable_outline_component_creation": False,
+        "enable_authoring_assistant_chatbot": False,
     }
 
     def setUp(self):
@@ -52,6 +53,11 @@ class CourseWaffleFlagsViewTest(CourseTestCase):
         )
         WaffleFlagCourseOverrideModel.objects.create(
             waffle_flag=toggles.ENABLE_COURSE_OPTIMIZER_CHECK_PREV_RUN_LINKS.name,
+            course_id=self.course.id,
+            enabled=True,
+        )
+        WaffleFlagCourseOverrideModel.objects.create(
+            waffle_flag=toggles.ENABLE_AUTHORING_ASSISTANT_CHATBOT.name,
             course_id=self.course.id,
             enabled=True,
         )
@@ -71,4 +77,5 @@ class CourseWaffleFlagsViewTest(CourseTestCase):
             **self.defaults,
             "enable_course_optimizer": True,
             "enable_course_optimizer_check_prev_run_links": True,
+            "enable_authoring_assistant_chatbot": True,
         }
