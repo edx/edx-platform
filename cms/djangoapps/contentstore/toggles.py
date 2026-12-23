@@ -686,6 +686,30 @@ def enable_outline_component_creation(course_key):
     return ENABLE_OUTLINE_COMPONENT_CREATION.is_enabled(course_key)
 
 
+# .. toggle_name: contentstore.enable_authoring_assistant_chatbot
+# .. toggle_implementation: CourseWaffleFlag
+# .. toggle_default: False
+# .. toggle_description: When enabled, the authoring MFE shows a floating button that opens the Authoring
+#   Assistant chatbot. Pages outside of a course (for example Studio home and libraries) ignore course and
+#   organization overrides and only use the flag itself.
+# .. toggle_use_cases: temporary
+# .. toggle_creation_date: 2026-12-22
+# .. toggle_target_removal_date: 2027-06-22
+# .. toggle_tickets: LP-1375
+ENABLE_AUTHORING_ASSISTANT_CHATBOT = CourseWaffleFlag(
+    f'{CONTENTSTORE_NAMESPACE}.enable_authoring_assistant_chatbot',
+    __name__,
+    CONTENTSTORE_LOG_PREFIX,
+)
+
+
+def enable_authoring_assistant_chatbot(course_key):
+    """
+    Returns a boolean if the Authoring Assistant chatbot is enabled for the given course.
+    """
+    return ENABLE_AUTHORING_ASSISTANT_CHATBOT.is_enabled(course_key)
+
+
 # .. toggle_name: contentstore.expanded_library_creation_orgs
 # .. toggle_implementation: WaffleFlag
 # .. toggle_default: False
