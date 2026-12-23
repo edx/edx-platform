@@ -1856,19 +1856,6 @@ COURSE_ANALYSIS_EXPORT_TASK_TIME_LIMIT = 660
 # .. little higher than COURSE_ANALYSIS_EXPORT_TASK_TIME_LIMIT.
 COURSE_ANALYSIS_REPORT_CACHE_TIMEOUT_SECONDS = 900
 
-# .. setting_name: AUTHORING_ASSISTANT_SYSTEM_PROMPT
-# .. setting_default: ''
-# .. setting_description: Replaces the built-in system prompt of the Studio
-# .. Authoring Assistant chatbot (see
-# .. cms/djangoapps/contentstore/authoring_assistant/prompts.py). Leave empty
-# .. to use the built-in prompt. Lets the prompt be tuned without a deploy.
-AUTHORING_ASSISTANT_SYSTEM_PROMPT = ''
-# .. setting_name: AUTHORING_ASSISTANT_DOCS_BASE_URL
-# .. setting_default: 'https://edx.readthedocs.io/projects/edx-partner-course-staff/en/latest/'
-# .. setting_description: Base URL of the Studio documentation that the
-# .. Authoring Assistant chatbot answers from and links to.
-AUTHORING_ASSISTANT_DOCS_BASE_URL = 'https://edx.readthedocs.io/projects/edx-partner-course-staff/en/latest/'
-
 # .. setting_name: LIBRARY_ENABLED_BLOCKS
 # .. setting_default: ['problem', 'video', 'html', 'drag-and-drop-v2']
 # .. setting_description: List of block types that are ready/enabled to be created/used
