@@ -227,7 +227,7 @@ class ReadSubsectionGrade(NonZeroSubsectionGrade):
     """
     Class for Subsection grades that are read from the database.
     """
-    def __init__(self, subsection, model, factory):
+    def __init__(self, subsection, model, factory, use_current_points=False):
         all_total = self._aggregated_score_from_model(model, is_graded=False)
         graded_total = self._aggregated_score_from_model(model, is_graded=True)
         override = model.override if hasattr(model, 'override') else None
@@ -235,6 +235,9 @@ class ReadSubsectionGrade(NonZeroSubsectionGrade):
         # save these for later since we compute problem_scores lazily
         self.model = model
         self.factory = factory
+        # Whether problem_scores uses the points each block is worth now,
+        # rather than what it was worth when the grade was saved.
+        self.use_current_points = use_current_points
 
         super().__init__(subsection, all_total, graded_total, override)
 
@@ -254,7 +257,7 @@ class ReadSubsectionGrade(NonZeroSubsectionGrade):
                 self.factory.course_data.structure,
                 self.factory._submissions_scores,
                 self.factory._csm_scores,
-                block,
+                None if self.use_current_points else block,
             )
             if problem_score:
                 problem_scores[block.locator] = problem_score
