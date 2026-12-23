@@ -5,15 +5,15 @@ Helper methods related to safe exec.
 import json
 import logging
 from importlib import import_module
-
 import requests
+
 from codejail.safe_exec import SafeExecException, json_safe
 from django.conf import settings
-from django.utils.translation import gettext as _
 from edx_toggles.toggles import SettingToggle
-from requests.exceptions import HTTPError, RequestException
+from requests.exceptions import RequestException, HTTPError
 from simplejson import JSONDecodeError
 
+from django.utils.translation import gettext as _
 from .exceptions import CodejailServiceParseError, CodejailServiceStatusError, CodejailServiceUnavailable
 
 log = logging.getLogger(__name__)
@@ -60,15 +60,11 @@ def is_codejail_in_darklaunch():
 
 def is_codejail_in_remote_darklaunch():
     """
-    Returns whether a second codejail service should be compared with the primary one.
+    Returns whether a second codejail service is configured to be compared with the primary one.
 
-    Requires ENABLE_CODEJAIL_REST_SERVICE, a darklaunch host and a sample percentage above 0.
+    Requires ENABLE_CODEJAIL_REST_SERVICE and a darklaunch host.
     """
-    return bool(
-        is_codejail_rest_service_enabled()
-        and settings.CODE_JAIL_DARKLAUNCH_REST_SERVICE_HOST
-        and settings.CODE_JAIL_DARKLAUNCH_SAMPLE_PERCENTAGE > 0
-    )
+    return bool(is_codejail_rest_service_enabled() and settings.CODE_JAIL_DARKLAUNCH_REST_SERVICE_HOST)
 
 
 def get_remote_exec(*args, **kwargs):
