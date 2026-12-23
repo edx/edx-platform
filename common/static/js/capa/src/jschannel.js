@@ -280,6 +280,9 @@ var Channel = (function() {
     // mapping "transaction ids" to message handlers, allows efficient routing of Callback, Error, and
     // Response messages.  Entries are added to this table when requests are sent, and removed when
     // responses are received.
+    // Each entry records the window (and origin) the request was sent to, so that a Callback, Error,
+    // or Response is only delivered when it comes from that same window.  Transaction ids alone are
+    // not secret, so without this check any other frame on the page could forge a reply.
     var s_transIds = { };
 
     // class singleton onMessage handler
@@ -346,7 +349,12 @@ var Channel = (function() {
         }
         // otherwise it must have an id (or be poorly formed
         else if (typeof i !== 'undefined') {
-            if (s_transIds[i]) { s_transIds[i](o, meth, m); }
+            var trans = s_transIds[i];
+            // only accept a reply from the window the request was sent to, and from the expected
+            // origin unless the channel was built with origin '*'
+            if (trans && trans.win === w && (trans.origin === '*' || trans.origin === o)) {
+                trans.handler(o, meth, m);
+            }
         }
     };
 
@@ -751,7 +759,7 @@ var Channel = (function() {
 
                     // insert into the transaction table
                     outTbl[s_curTranId] = {callbacks: callbacks, error: m.error, success: m.success};
-                    s_transIds[s_curTranId] = onMessage;
+                    s_transIds[s_curTranId] = {win: cfg.window, origin: cfg.origin, handler: onMessage};
 
                     // increment current id
                     s_curTranId++;
