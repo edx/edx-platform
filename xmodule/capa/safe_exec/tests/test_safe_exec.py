@@ -22,8 +22,9 @@ from six.moves import range
 
 from openedx.core.djangolib.testing.utils import skip_unless_lms
 from xmodule.capa.safe_exec import safe_exec, update_hash
+from xmodule.capa.safe_exec.exceptions import CodejailServiceUnavailable
 from xmodule.capa.safe_exec.remote_exec import is_codejail_in_darklaunch, is_codejail_rest_service_enabled
-from xmodule.capa.safe_exec.safe_exec import emsg_normalizers, normalize_error_message
+from xmodule.capa.safe_exec.safe_exec import REMOTE_DARKLAUNCH_PAUSE_SECONDS, emsg_normalizers, normalize_error_message
 from xmodule.capa.tests.test_util import use_unsafe_codejail
 
 
@@ -739,6 +740,13 @@ class TestCodeJailRemoteDarkLaunch(SimpleTestCase):
     Test comparing the primary codejail service with a second one.
     """
 
+    def setUp(self):
+        super().setUp()
+        # Don't let a pause started by one test affect the others.
+        pause = patch('xmodule.capa.safe_exec.safe_exec._remote_darklaunch_paused_until', float('-inf'))
+        pause.start()
+        self.addCleanup(pause.stop)
+
     @staticmethod
     def respond(value):
         """
@@ -790,6 +798,34 @@ class TestCodeJailRemoteDarkLaunch(SimpleTestCase):
 
         assert globals_dict['out'] == 'old'
         assert 'darklaunch had unexpected exception' in mock_log.info.call_args.args[0]
+
+    def test_pauses_after_service_is_unavailable(self, mock_primary, mock_second):
+        mock_primary.return_value = (None, None)
+        mock_second.side_effect = CodejailServiceUnavailable('timed out')
+
+        with patch('xmodule.capa.safe_exec.safe_exec.time.monotonic') as mock_monotonic:
+            mock_monotonic.return_value = 1000
+            safe_exec('a = 1', {})
+            safe_exec('a = 1', {})
+            assert mock_second.call_count == 1
+
+            mock_monotonic.return_value = 1000 + REMOTE_DARKLAUNCH_PAUSE_SECONDS
+            safe_exec('a = 1', {})
+            assert mock_second.call_count == 2
+
+        assert mock_primary.call_count == 3
+
+    def test_bad_percentage_does_not_break_primary(self, mock_primary, mock_second):
+        mock_primary.side_effect = self.respond('old')
+
+        for bad_value in ('10', None):
+            with override_settings(CODE_JAIL_DARKLAUNCH_SAMPLE_PERCENTAGE=bad_value):
+                globals_dict = {}
+                mock_log = self.run_code(globals_dict)
+            assert globals_dict['out'] == 'old'
+            mock_log.exception.assert_called_once()
+
+        mock_second.assert_not_called()
 
     def test_primary_error_is_raised_after_comparing(self, mock_primary, mock_second):
         mock_primary.return_value = ('boom', SafeExecException('boom'))

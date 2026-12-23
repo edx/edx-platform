@@ -1876,7 +1876,9 @@ CODE_JAIL_DARKLAUNCH_REST_SERVICE_HOST = None
 # .. setting_name: CODE_JAIL_DARKLAUNCH_REST_SERVICE_READ_TIMEOUT
 # .. setting_default: 2
 # .. setting_description: Set the number of seconds LMS/CMS will wait for the darklaunch codejail service.
-#   The call happens after the primary one, in the same request, so this bounds the added wait.
+#   The call happens after the primary one, in the same request, so this bounds the wait added to each
+#   compared call. One request can make several. After a timeout or connection failure, the process
+#   skips the comparison for a minute.
 CODE_JAIL_DARKLAUNCH_REST_SERVICE_READ_TIMEOUT = 2  # time in seconds
 
 # .. setting_name: CODE_JAIL_DARKLAUNCH_SAMPLE_PERCENTAGE
