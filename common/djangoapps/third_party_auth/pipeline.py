@@ -535,6 +535,23 @@ def running(request):
 # pylint: disable=unused-argument
 
 
+def _ensure_api_auth_entry_set_by_server(strategy, auth_entry):
+    """
+    Raise AuthEntryError if ``auth_entry`` is an API entry the server did not set for this request.
+
+    The API entries skip browser-only checks (eg. the disabled-account check in
+    set_logged_in_cookies), so they are only accepted when the server set them for
+    this request.  One that comes only from the session (the login URL) is refused.
+    A paused pipeline resumes from its saved kwargs without running
+    parse_query_params, so the steps it can resume at check this too: otherwise a
+    partial saved by an API call (eg. a failed token exchange) could be resumed by
+    a later browser request with an API auth_entry.
+    """
+    request = strategy.request
+    if is_api(auth_entry) and auth_entry != _api_auth_entry_set_by_server(request):
+        raise AuthEntryError(getattr(request, 'backend', None), 'auth_entry invalid')
+
+
 def parse_query_params(strategy, response, *args, **kwargs):
     """Reads whitelisted query params, transforms them into pipeline args."""
     # An API flow the server started in this request wins over the session.  If
@@ -545,11 +562,7 @@ def parse_query_params(strategy, response, *args, **kwargs):
     if auth_entry not in _AUTH_ENTRY_CHOICES:
         raise AuthEntryError(strategy.request.backend, 'auth_entry invalid')
 
-    # The API entries skip browser-only checks (eg. the disabled-account check in
-    # set_logged_in_cookies), so only accept them when the server set them for this
-    # request.  One that comes only from the session (the login URL) is refused.
-    if is_api(auth_entry) and auth_entry != server_set_api_entry:
-        raise AuthEntryError(strategy.request.backend, 'auth_entry invalid')
+    _ensure_api_auth_entry_set_by_server(strategy, auth_entry)
 
     # Enable monitoring of the third-party-auth auth_entry value.
     set_custom_attribute('tpa_pipeline.auth_entry', auth_entry)
@@ -625,6 +638,7 @@ def ensure_user_information(strategy, auth_entry, backend=None, user=None, socia
     Ensure that we have the necessary information about a user (either an
     existing account or registration data) to proceed with the pipeline.
     """
+    _ensure_api_auth_entry_set_by_server(strategy, auth_entry)
 
     # We're deliberately verbose here to make it clear what the intended
     # dispatch behavior is for the various pipeline entry points, given the
@@ -756,6 +770,8 @@ def set_logged_in_cookies(backend=None, user=None, strategy=None, auth_entry=Non
     to the next pipeline step.
 
     """
+    if strategy is not None:
+        _ensure_api_auth_entry_set_by_server(strategy, auth_entry)
     if not is_api(auth_entry) and user is not None and user.is_authenticated:
         request = strategy.request if strategy else None
         if not user.has_usable_password():

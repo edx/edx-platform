@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from django.conf import settings
 from django.urls import reverse
+from oauth2_provider.models import Application
 from social_core.exceptions import AuthException
 from social_django.models import UserSocialAuth
 
@@ -301,6 +302,40 @@ class GoogleOauth2EmailLinkingTest(testutil.TestCase):
         response = self._sso(self.EXISTING_EMAIL, email_verified=True)
         # The disabled-account check of a browser login still runs.
         assert response.status_code == 403
+        assert not self._logged_in_as(self.existing_user)
+
+    def _refused_token_exchange_for_disabled_account(self):
+        """
+        A token exchange in this browser session that runs the pipeline for the
+        disabled account and is refused afterwards (account_disabled).  The pipeline
+        saves a partial with auth_entry=login_api on the way.
+        """
+        Application.objects.create(client_id='public-client', client_type=Application.CLIENT_PUBLIC)
+        user_data = {
+            'email': self.EXISTING_EMAIL, 'email_verified': True, 'sub': 'google-identity-123',
+            'name': 'Some One', 'given_name': 'Some', 'family_name': 'One',
+        }
+        with patch.object(self.provider.backend_class, 'user_data', return_value=user_data):
+            response = self.client.post(
+                reverse('exchange_access_token', kwargs={'backend': self.provider.backend_name}),
+                {'access_token': 'access_token_value', 'client_id': 'public-client'},
+            )
+        assert response.status_code == 403
+        assert response.json()['error'] == 'account_disabled'
+
+    def test_disabled_account_cannot_resume_partial_of_refused_exchange(self):
+        """
+        Resuming that partial in the browser skips parse_query_params, so the steps a
+        pipeline resumes at must refuse an API auth_entry the server did not set:
+        otherwise set_logged_in_cookies would skip its disabled-account check.
+        """
+        self._disable_linked_account()
+        self._refused_token_exchange_for_disabled_account()
+        # The login page picks up the running pipeline (pipeline.get), which puts its
+        # token where /auth/complete/ resumes from.
+        self.client.get(reverse('signin_user'))
+        response = self._resume_pipeline()
+        assert response['Location'] == settings.SOCIAL_AUTH_LOGIN_ERROR_URL
         assert not self._logged_in_as(self.existing_user)
 
     def test_superuser_not_linked_by_verified_email(self):

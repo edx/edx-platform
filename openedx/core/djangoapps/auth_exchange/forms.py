@@ -2,6 +2,8 @@
 Forms to support third-party to first-party OAuth 2.0 access token exchange
 """
 
+from urllib.parse import urlsplit
+
 from django import forms
 from django.contrib.auth.models import User  # lint-amnesty, pylint: disable=imported-auth-user
 from django.forms import CharField
@@ -165,9 +167,11 @@ class AccessTokenExchangeForm(forms.Form):
         True if the third-party auth pipeline stopped because an account with the
         provider's e-mail exists but was not linked: it then redirects to the login page.
         """
+        # Compare the path only: with the tpa_next_url_on_dispatch flag on, the
+        # redirect can carry a ?next=... query string.
         return (
             isinstance(pipeline_result, HttpResponseRedirect)
-            and pipeline_result.url == pipeline.AUTH_DISPATCH_URLS[pipeline.AUTH_ENTRY_LOGIN]
+            and urlsplit(pipeline_result.url).path == pipeline.AUTH_DISPATCH_URLS[pipeline.AUTH_ENTRY_LOGIN]
         )
 
     def clean(self):

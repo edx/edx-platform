@@ -205,3 +205,51 @@ class SetApiAuthEntryTest(testutil.TestCase):
     def test_refuses_a_browser_entry(self, auth_entry):
         with pytest.raises(ValueError, match='is not an API auth_entry'):
             pipeline.set_api_auth_entry(self._request(), auth_entry)
+
+
+@ddt.ddt
+class ResumedStepsRefuseApiEntryTest(testutil.TestCase):
+    """
+    A paused pipeline resumes from its saved kwargs without running parse_query_params,
+    so the steps it can resume at refuse an API auth_entry the server did not set for
+    the current request.
+    """
+
+    def _strategy(self, server_set_api_entry=None):
+        """ A strategy whose request carries ``server_set_api_entry`` as set by the server, if given. """
+        request = RequestFactory().get('/')
+        SessionMiddleware(get_response=lambda request: None).process_request(request)
+        if server_set_api_entry:
+            pipeline.set_api_auth_entry(request, server_set_api_entry)
+        return mock.Mock(request=request)
+
+    def _run_step(self, step, strategy, auth_entry):
+        """ Call the pipeline step without its @partial wrapper. """
+        user = mock.Mock(is_authenticated=True, is_active=True)
+        user.has_usable_password.return_value = True
+        return step.__wrapped__(
+            strategy=strategy, auth_entry=auth_entry, backend=mock.Mock(), user=user,
+            social=mock.Mock(), current_partial=None,
+        )
+
+    @ddt.data(
+        *[(step, auth_entry)
+          for step in ('ensure_user_information', 'set_logged_in_cookies')
+          for auth_entry in (pipeline.AUTH_ENTRY_LOGIN_API, pipeline.AUTH_ENTRY_REGISTER_API)]
+    )
+    @ddt.unpack
+    def test_refuses_api_entry_not_set_by_server(self, step, auth_entry):
+        with pytest.raises(pipeline.AuthEntryError):
+            self._run_step(getattr(pipeline, step), self._strategy(), auth_entry)
+
+    @ddt.data('ensure_user_information', 'set_logged_in_cookies')
+    def test_refuses_api_entry_other_than_the_one_set_by_server(self, step):
+        strategy = self._strategy(server_set_api_entry=pipeline.AUTH_ENTRY_REGISTER_API)
+        with pytest.raises(pipeline.AuthEntryError):
+            self._run_step(getattr(pipeline, step), strategy, pipeline.AUTH_ENTRY_LOGIN_API)
+
+    @ddt.data(pipeline.AUTH_ENTRY_LOGIN_API, pipeline.AUTH_ENTRY_REGISTER_API)
+    def test_accepts_api_entry_set_by_server(self, auth_entry):
+        strategy = self._strategy(server_set_api_entry=auth_entry)
+        for step in (pipeline.ensure_user_information, pipeline.set_logged_in_cookies):
+            assert self._run_step(step, strategy, auth_entry) is None
