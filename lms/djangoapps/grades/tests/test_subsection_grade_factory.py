@@ -3,6 +3,7 @@ Tests for the SubsectionGradeFactory class.
 """
 
 
+from datetime import timedelta
 from unittest.mock import patch
 
 import ddt
@@ -12,8 +13,14 @@ from common.djangoapps.student.tests.factories import UserFactory
 from lms.djangoapps.courseware.tests.test_submitting_problems import ProblemSubmissionTestMixin
 
 from ..constants import GradeOverrideFeatureEnum
-from ..models import PersistentSubsectionGrade, PersistentSubsectionGradeOverride
-from ..subsection_grade_factory import ZeroSubsectionGrade
+from ..models import (
+    BlockRecord,
+    BlockRecordList,
+    PersistentSubsectionGrade,
+    PersistentSubsectionGradeOverride,
+    VisibleBlocks,
+)
+from ..subsection_grade_factory import SubsectionGradeFactory, ZeroSubsectionGrade
 from .base import GradeTestBase
 from .utils import mock_get_score
 
@@ -148,6 +155,53 @@ class TestSubsectionGradeFactory(ProblemSubmissionTestMixin, GradeTestBase):
             if possible_graded_override is None:
                 expected_possible = persistent_grade.possible_graded
             self.assert_grade(grade, expected_earned, expected_possible)
+
+    def _save_grade_then_reread(self, content_edited_since=False, block_removed=False, override_possible=None):
+        """
+        Saves a 1/26 grade for self.sequence (whose content is really worth 1 point),
+        then returns what a fresh factory serves for it.
+        """
+        with mock_get_score(1, 26):
+            self.subsection_grade_factory.update(self.sequence)
+        saved = PersistentSubsectionGrade.objects.get()
+        if content_edited_since:
+            saved.subtree_edited_timestamp = self.sequence.subtree_edited_on - timedelta(days=1)
+        if block_removed:
+            # The saved grade counted a 25-point block that is no longer in the course.
+            removed = BlockRecord(self.course.id.make_usage_key('problem', 'removed'), 25, 25, True)
+            saved.visible_blocks = VisibleBlocks.cached_get_or_create(
+                saved.user_id, BlockRecordList([*saved.visible_blocks.blocks, removed], self.course.id),
+            )
+        saved.save()
+        if override_possible is not None:
+            PersistentSubsectionGradeOverride.update_or_create_override(
+                UserFactory(),
+                saved,
+                possible_graded_override=override_possible,
+                feature=GradeOverrideFeatureEnum.gradebook,
+            )
+        factory = SubsectionGradeFactory(self.request.user, self.course, self.course_structure)
+        return factory.create(self.sequence)
+
+    def test_create_serves_saved_grade_when_content_unchanged(self):
+        grade = self._save_grade_then_reread()
+        assert grade.graded_total.possible == 26
+
+    def test_create_serves_saved_grade_when_edit_removed_nothing(self):
+        grade = self._save_grade_then_reread(content_edited_since=True)
+        assert grade.graded_total.possible == 26
+
+    def test_create_recomputes_when_graded_block_was_removed(self):
+        """
+        LP-335: a saved grade that counts a block since removed from the
+        subsection is not served; the grade comes from the current content.
+        """
+        grade = self._save_grade_then_reread(content_edited_since=True, block_removed=True)
+        assert grade.graded_total.possible == 1
+
+    def test_create_keeps_overridden_grade_when_block_was_removed(self):
+        grade = self._save_grade_then_reread(content_edited_since=True, block_removed=True, override_possible=40)
+        assert grade.graded_total.possible == 40
 
     def test_display_name_not_escaped(self):
         """Confirm that we don't escape the display name - downstream consumers will do that instead"""

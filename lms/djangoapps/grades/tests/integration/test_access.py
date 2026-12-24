@@ -106,7 +106,21 @@ class GradesAccessIntegrationTest(ProblemSubmissionTestMixin, SharedModuleStoreT
         assert problem_2.location not in course_structure
 
         # make sure we can still get the subsection grade
+        # (read the subsection from the republished structure, as the LMS does)
         subsection_grade_factory = SubsectionGradeFactory(self.student, self.course, course_structure)
-        grade = subsection_grade_factory.create(self.sequence, read_only=True)
+        grade = subsection_grade_factory.create(course_structure[self.sequence.location], read_only=True)
         assert grade.graded_total.earned == 4.0
         assert grade.graded_total.possible == 4.0
+
+        # now remove the other block from the subsection
+        with self.store.branch_setting(ModuleStoreEnum.Branch.draft_preferred):
+            self.store.delete_item(self.problem.location, self.instructor.id)
+            self.store.publish(self.course.location, self.instructor.id)
+        course_structure = get_course_blocks(self.student, self.course.location)
+
+        # the removed block no longer counts, but the score earned on the
+        # block the student lost access to is kept
+        subsection_grade_factory = SubsectionGradeFactory(self.student, self.course, course_structure)
+        grade = subsection_grade_factory.create(course_structure[self.sequence.location], read_only=True)
+        assert grade.graded_total.earned == 2.0
+        assert grade.graded_total.possible == 2.0

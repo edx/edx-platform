@@ -265,7 +265,9 @@ class CreateSubsectionGrade(NonZeroSubsectionGrade):
     """
     Class for Subsection grades that are newly created or updated.
     """
-    def __init__(self, subsection, course_structure, submissions_scores, csm_scores):
+    def __init__(self, subsection, course_structure, submissions_scores, csm_scores, unlisted_scores=()):
+        # unlisted_scores count towards the totals without appearing in problem_scores,
+        # as with saved grades for blocks the learner can no longer access.
         self.problem_scores = OrderedDict()
         for block_key in course_structure.post_order_traversal(
                 filter_func=possibly_scored,
@@ -275,7 +277,7 @@ class CreateSubsectionGrade(NonZeroSubsectionGrade):
             if problem_score:
                 self.problem_scores[block_key] = problem_score
 
-        all_total, graded_total = graders.aggregate_scores(list(self.problem_scores.values()))
+        all_total, graded_total = graders.aggregate_scores([*self.problem_scores.values(), *unlisted_scores])
 
         super().__init__(subsection, all_total, graded_total)
 

@@ -13,7 +13,7 @@ from submissions import api as submissions_api
 from common.djangoapps.student.models import anonymous_id_for_user
 from lms.djangoapps.courseware.model_data import ScoresClient
 from lms.djangoapps.grades.models import PersistentSubsectionGrade
-from lms.djangoapps.grades.scores import possibly_scored
+from lms.djangoapps.grades.scores import get_score, possibly_scored
 from openedx.core.djangoapps.signals.signals import COURSE_ASSESSMENT_GRADE_CHANGED
 from openedx.core.lib.grade_utils import is_score_higher_or_equal
 
@@ -143,7 +143,47 @@ class SubsectionGradeFactory:
         saved_subsection_grades = self._get_bulk_cached_subsection_grades()
         grade = saved_subsection_grades.get(subsection.location)
         if grade:
-            return ReadSubsectionGrade(subsection, grade, self)
+            recomputed = self._recomputed_if_content_removed(subsection, grade)
+            return recomputed or ReadSubsectionGrade(subsection, grade, self)
+
+    def _recomputed_if_content_removed(self, subsection, grade):
+        """
+        If the given saved grade counts a block that has since been removed
+        from the subsection, returns a grade computed from the current content
+        instead (nothing is saved). Otherwise, returns None.
+        Overridden grades are never recomputed.
+        """
+        saved_for = grade.subtree_edited_timestamp
+        edited_on = getattr(subsection, 'subtree_edited_on', None)
+        if hasattr(grade, 'override') or not (saved_for and edited_on and saved_for < edited_on):
+            return None
+
+        # Check the full course, not the learner's view of it: a block the learner
+        # merely lost access to still exists, and its saved score must be kept.
+        collected_structure = self.course_data.collected_structure
+        current_blocks = set(collected_structure.post_order_traversal(start_node=subsection.location))
+        saved_blocks = list(grade.visible_blocks.blocks)
+        if all(block.locator in current_blocks for block in saved_blocks):
+            return None
+
+        # Reachable from this subsection, not just present in the learner's course:
+        # a block shared with another subsection can stay visible there only.
+        visible_blocks = set(self.course_data.structure.post_order_traversal(start_node=subsection.location))
+        lost_access_blocks = [
+            block for block in saved_blocks
+            if block.locator in current_blocks and block.locator not in visible_blocks
+        ]
+        lost_access_csm_scores = ScoresClient.create_for_locations(
+            self.course_data.course_key, self.student.id, [block.locator for block in lost_access_blocks],
+        )
+        lost_access_scores = [
+            get_score(self._submissions_scores, lost_access_csm_scores, block, collected_structure[block.locator])
+            for block in lost_access_blocks
+        ]
+        return CreateSubsectionGrade(
+            subsection, self.course_data.structure, self._submissions_scores, self._csm_scores,
+            unlisted_scores=[score for score in lost_access_scores if score],
+        )
 
     def _get_bulk_cached_subsection_grades(self):
         """
