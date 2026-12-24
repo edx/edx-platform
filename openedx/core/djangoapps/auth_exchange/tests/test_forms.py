@@ -10,19 +10,25 @@ import httpretty
 import social_django.utils as social_utils
 from django.contrib.sessions.middleware import SessionMiddleware
 from django.test import TestCase
+from django.http import HttpResponseRedirect
 from django.test.client import RequestFactory
 from social_django.models import Partial
 
+from common.djangoapps.third_party_auth import pipeline
 from common.djangoapps.third_party_auth.tests.utils import ThirdPartyOAuthTestMixinFacebook, ThirdPartyOAuthTestMixinGoogle  # lint-amnesty, pylint: disable=line-too-long
+from openedx.core.djangolib.testing.utils import CacheIsolationMixin
 
 from ..forms import AccessTokenExchangeForm
 from .mixins import DOTAdapterMixin
 from .utils import TPA_FEATURE_ENABLED, TPA_FEATURES_KEY, AccessTokenExchangeTestMixin
 
 
-class AccessTokenExchangeFormTest(AccessTokenExchangeTestMixin):
+class AccessTokenExchangeFormTest(CacheIsolationMixin, AccessTokenExchangeTestMixin):
     """
     Mixin that defines test cases for AccessTokenExchangeForm
+
+    Caches are isolated so one test's provider configuration is not served,
+    stale, to the next; e-mail linking looks the provider up.
     """
     def setUp(self):
         super().setUp()
@@ -79,3 +85,25 @@ class DOTAccessTokenExchangeFormTestGoogle(
     django-oauth-toolkit (DOT).
     """
     pass  # lint-amnesty, pylint: disable=unnecessary-pass
+
+
+class ExistingAccountNotLinkedTest(unittest.TestCase):
+    """
+    The token exchange recognises the pipeline's redirect to the login page, with or
+    without the ?next=... query string the tpa_next_url_on_dispatch flag adds.
+    """
+
+    def test_login_redirect(self):
+        assert AccessTokenExchangeForm._is_existing_account_not_linked(  # pylint: disable=protected-access
+            HttpResponseRedirect(pipeline.AUTH_DISPATCH_URLS[pipeline.AUTH_ENTRY_LOGIN])
+        )
+
+    def test_login_redirect_with_next(self):
+        assert AccessTokenExchangeForm._is_existing_account_not_linked(  # pylint: disable=protected-access
+            HttpResponseRedirect(pipeline.AUTH_DISPATCH_URLS[pipeline.AUTH_ENTRY_LOGIN] + '?next=%2Fdashboard')
+        )
+
+    def test_other_redirect(self):
+        assert not AccessTokenExchangeForm._is_existing_account_not_linked(  # pylint: disable=protected-access
+            HttpResponseRedirect(pipeline.AUTH_DISPATCH_URLS[pipeline.AUTH_ENTRY_REGISTER])
+        )
