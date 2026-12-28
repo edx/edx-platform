@@ -10,13 +10,16 @@ from urllib.parse import urlparse  # pylint: disable=import-error
 from uuid import uuid4  # lint-amnesty, pylint: disable=unused-import
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.utils import http
+from django.utils.translation import gettext as _
 from oauth2_provider.models import Application
 from rest_framework.status import HTTP_408_REQUEST_TIMEOUT
 
 from common.djangoapps.student.models import username_exists_or_retired
 from openedx.core.djangoapps.password_policy.hibp import PwnedPasswordsAPI
 from openedx.core.djangoapps.user_api.accounts import USERNAME_MAX_LENGTH
+from openedx.core.djangoapps.user_authn.config.waffle import BLOCK_DISPOSABLE_EMAILS
 
 
 def _remove_unsafe_bytes_from_url(url):
@@ -153,6 +156,69 @@ def generate_username_suggestions(name: str) -> list[str]:
                     break
 
     return username_suggestions
+
+
+def _normalize_email_domain(domain: str) -> str:
+    """
+    Convert an email domain to its lowercase IDNA ASCII form, which is the form Django sends mail to.
+
+    Domains that can't be encoded are only lowercased.
+    """
+    domain = domain.strip()
+    try:
+        domain = domain.encode('idna').decode('ascii')
+    except UnicodeError:
+        pass
+    return domain.strip('.').lower()
+
+
+def is_disposable_email_domain(email: str) -> bool:
+    """
+    Check whether an email address belongs to a domain in DISPOSABLE_EMAIL_DOMAINS_BLOCKED.
+
+    Domains are compared in their IDNA ASCII form, ignoring case. Subdomains of the listed domains
+    also match, so listing "mailinator.com" matches "xyz.mailinator.com" but not "notmailinator.com".
+
+    This only consults the setting. Use validate_not_disposable_email to enforce the
+    restriction, since that also respects the rollout switch.
+
+    Args:
+        email (str): The email address to check.
+
+    Returns:
+        bool: True if the domain is listed, False otherwise (including for malformed addresses).
+    """
+    _local_part, separator, domain = (email or '').rpartition('@')
+    domain = _normalize_email_domain(domain)
+    if not separator or not domain:
+        return False
+
+    blocked_domains = {
+        _normalize_email_domain(blocked_domain.strip().lstrip('@.'))
+        for blocked_domain in settings.DISPOSABLE_EMAIL_DOMAINS_BLOCKED or []
+    }
+    # For "a.b.com", check "a.b.com", "b.com" and "com".
+    labels = domain.split('.')
+    return any('.'.join(labels[index:]) in blocked_domains for index in range(len(labels)))
+
+
+def validate_not_disposable_email(email: str) -> None:
+    """
+    Reject email addresses that belong to a restricted email domain.
+
+    Does nothing unless the user_authn.block_disposable_emails switch is active.
+
+    Args:
+        email (str): The email address to validate.
+
+    Raises:
+        ValidationError: If the restriction is active and the email's domain is blocked.
+    """
+    if BLOCK_DISPOSABLE_EMAILS.is_enabled() and is_disposable_email_domain(email):
+        raise ValidationError(
+            _("Email addresses from this provider are not allowed. Please use a different email address."),
+            code='disposable_email',
+        )
 
 
 def check_pwned_password(password):

@@ -1379,6 +1379,11 @@ FINANCIAL_REPORTS = {
 #   to only emails that match a regex in this list. Set to ``None`` to allow any email (default).
 REGISTRATION_EMAIL_PATTERNS_ALLOWED = None
 
+# .. setting_name: DISPOSABLE_EMAIL_DOMAINS_BLOCKED
+# .. setting_default: []
+# .. setting_description: List of email domains that are not accepted for accounts.
+DISPOSABLE_EMAIL_DOMAINS_BLOCKED = []
+
 # String length for the configurable part of the auto-generated username
 AUTO_GENERATED_USERNAME_RANDOM_STRING_LENGTH = 4
 

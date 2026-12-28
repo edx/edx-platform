@@ -31,3 +31,14 @@ ENABLE_LOGIN_USING_THIRDPARTY_AUTH_ONLY = WaffleSwitch(
 ENABLE_PWNED_PASSWORD_API = WaffleSwitch(
     f'{_WAFFLE_NAMESPACE}.enable_pwned_password_api', __name__
 )
+
+# .. toggle_name: user_authn.block_disposable_emails
+# .. toggle_implementation: WaffleSwitch
+# .. toggle_default: False
+# .. toggle_description: When enabled, the DISPOSABLE_EMAIL_DOMAINS_BLOCKED setting is applied to accounts.
+# .. toggle_use_cases: opt_in
+# .. toggle_creation_date: 2026-12-28
+# .. toggle_tickets: https://2u-internal.atlassian.net/browse/AUT-423
+BLOCK_DISPOSABLE_EMAILS = WaffleSwitch(
+    f'{_WAFFLE_NAMESPACE}.block_disposable_emails', __name__
+)

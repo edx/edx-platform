@@ -42,7 +42,7 @@ from openedx.core.djangoapps.user_api.helpers import FormDescription
 from openedx.core.djangoapps.user_api.models import UserRetirementRequest
 from openedx.core.djangoapps.user_api.preferences.api import get_user_preference
 from openedx.core.djangoapps.user_authn.message_types import PasswordReset, PasswordResetSuccess
-from openedx.core.djangoapps.user_authn.utils import check_pwned_password
+from openedx.core.djangoapps.user_authn.utils import check_pwned_password, validate_not_disposable_email
 from openedx.core.djangolib.markup import HTML
 from common.djangoapps.student.forms import send_account_recovery_email_for_user
 from common.djangoapps.student.models import AccountRecovery, LoginFailures
@@ -212,7 +212,22 @@ class PasswordResetFormNoActive(PasswordResetForm):
         if any((user.password.startswith(UNUSABLE_PASSWORD_PREFIX))
                for user in self.users_cache):
             raise forms.ValidationError(self.error_messages['unusable'])
+        self._validate_recipients_not_disposable()
         return email
+
+    def _validate_recipients_not_disposable(self):
+        """
+        Apply the email domain restrictions to the addresses that save() will send to.
+
+        Use the stored addresses here rather than the submitted value, since those are the recipients.
+        """
+        for user in self.users_cache:
+            recipient = user.email if self.is_account_recovery else user.account_recovery.secondary_email
+            try:
+                validate_not_disposable_email(recipient)
+            except ValidationError:
+                AUDIT_LOG.info("Password reset email suppressed for user %s: disposable email domain.", user.id)
+                raise
 
     def save(self,  # pylint: disable=arguments-differ
              use_https=False,
@@ -640,6 +655,12 @@ def password_change_request_handler(request):
             destroy_oauth_tokens(user)
         except errors.UserNotFound:
             AUDIT_LOG.info("Invalid password reset attempt")
+            try:
+                validate_not_disposable_email(email)
+            except ValidationError:
+                # Email isn't sent to restricted domains. The response is the same as for other requests.
+                return HttpResponse(status=200)
+
             # If enabled, send an email saying that a password reset was attempted, but that there is
             # no user associated with the email
             if configuration_helpers.get_value('ENABLE_PASSWORD_RESET_FAILURE_EMAIL',
