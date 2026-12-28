@@ -95,6 +95,7 @@ from openedx.core.djangoapps.user_authn.toggles import (
     should_redirect_to_authn_microfrontend,
     is_auto_generated_username_enabled
 )
+from openedx.core.djangoapps.user_authn.utils import validate_not_disposable_email
 from openedx.core.djangolib.markup import HTML, Text
 from openedx.core.lib.api.authentication import BearerAuthenticationAllowInactiveUser
 from openedx.core.lib.log_utils import get_username_or_pii_safe_user_id_for_log
@@ -756,6 +757,30 @@ def activate_account_studio(request, key):
         )
 
 
+def _reject_disposable_email(email):
+    """
+    Raise a ValueError if the email address belongs to a blocked disposable email domain.
+    """
+    try:
+        validate_not_disposable_email(email)
+    except ValidationError as err:
+        raise ValueError(err.message) from err
+
+
+def _get_pending_email_blocked_message(email):
+    """
+    Return an error message if a pending email address is on a blocked disposable email domain, otherwise None.
+
+    The address was validated when the change was requested, but its domain may have been blocked since then.
+    """
+    try:
+        validate_not_disposable_email(email)
+    except ValidationError:
+        return _('This email domain is no longer permitted. Please request the change again with a different '
+                 'email address.')
+    return None
+
+
 def validate_new_email(user, new_email):
     """
     Given a new email for a user, does some basic verification of the new address If any issues are encountered
@@ -768,6 +793,8 @@ def validate_new_email(user, new_email):
 
     if new_email == user.email:
         raise ValueError(_('Old email is the same as the new email.'))
+
+    _reject_disposable_email(new_email)
 
 
 def validate_secondary_email(user, new_email):
@@ -789,6 +816,8 @@ def validate_secondary_email(user, new_email):
     # Make sure that secondary email address is not same as user's primary email.
     if new_email == user.email:
         raise ValueError(_('Cannot be same as your sign in email address.'))
+
+    _reject_disposable_email(new_email)
 
     message = get_secondary_email_validation_error(new_email)
     if message:
@@ -887,6 +916,13 @@ def activate_secondary_email(request, key):
     except PendingSecondaryEmailChange.DoesNotExist:
         return render_to_response("invalid_email_key.html", {})
 
+    blocked_message = _get_pending_email_blocked_message(pending_secondary_email_change.new_secondary_email)
+    if blocked_message:
+        return render_to_response("secondary_email_change_failed.html", {
+            'secondary_email': pending_secondary_email_change.new_secondary_email,
+            'err_msg': blocked_message,
+        })
+
     try:
         account_recovery = pending_secondary_email_change.user.account_recovery
     except AccountRecovery.DoesNotExist:
@@ -926,6 +962,15 @@ def confirm_email_change(request, key):
             'old_email': user.email,
             'new_email': pec.new_email
         }
+
+        blocked_message = _get_pending_email_blocked_message(pec.new_email)
+        if blocked_message:
+            response = render_to_response("email_change_failed.html", {
+                'email': pec.new_email,
+                'err_msg': blocked_message,
+            })
+            transaction.set_rollback(True)
+            return response
 
         if len(User.objects.filter(email=pec.new_email)) != 0:
             response = render_to_response("email_exists.html", {})

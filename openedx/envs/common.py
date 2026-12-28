@@ -1379,6 +1379,15 @@ FINANCIAL_REPORTS = {
 #   to only emails that match a regex in this list. Set to ``None`` to allow any email (default).
 REGISTRATION_EMAIL_PATTERNS_ALLOWED = None
 
+# .. setting_name: DISPOSABLE_EMAIL_DOMAINS_BLOCKED
+# .. setting_default: []
+# .. setting_description: List of public/disposable email domains (e.g. ``['mailinator.com', 'yopmail.com']``) that
+#   cannot be used to register, to receive password reset emails, or as a new primary or recovery email address.
+#   Matching is case-insensitive and includes subdomains: ``mailinator.com`` also blocks ``xyz.mailinator.com``.
+# .. setting_warning: This setting has no effect unless the ``user_authn.block_disposable_emails`` waffle switch is
+#   active. Existing users whose email address is on a blocked domain will no longer receive password reset emails.
+DISPOSABLE_EMAIL_DOMAINS_BLOCKED = []
+
 # String length for the configurable part of the auto-generated username
 AUTO_GENERATED_USERNAME_RANDOM_STRING_LENGTH = 4
 
