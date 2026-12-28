@@ -8,7 +8,7 @@
         var userId = 1;
         var currentLanguage = "en";
         var getAITranscriptUrl = '/video-transcript' + '?transcript_language=' + currentLanguage + '&video_id=' + videoId;
-        var getTranscriptFeedbackUrl = '/transcript-feedback' + '?transcript_language=' + currentLanguage + '&video_id=' + videoId + '&user_id=' + userId;
+        var getTranscriptFeedbackUrl = '/transcript-feedback/' + '?transcript_language=' + currentLanguage + '&video_id=' + videoId + '&user_id=' + userId;
         var sendTranscriptFeedbackUrl = '/transcript-feedback/';
 
         beforeEach(function() {
@@ -90,6 +90,8 @@
                 expect(state.videoTranscriptFeedback.getFeedbackForCurrentTranscript).toHaveBeenCalled();
                 expect(getTranscriptFeedbackCall.args[0].url).toEqual(state.videoTranscriptFeedback.aiTranslationsUrl + getTranscriptFeedbackUrl);
                 expect(getTranscriptFeedbackCall.args[0].type).toEqual('GET');
+                expect(getTranscriptFeedbackCall.args[0].headers).toEqual({'USE-JWT-COOKIE': 'true'});
+                expect(getTranscriptFeedbackCall.args[0].xhrFields).toEqual({withCredentials: true});
                 expect(getTranscriptFeedbackCall.args[0].success).toEqual(jasmine.any(Function));
                 expect(getTranscriptFeedbackCall.args[0].error).toEqual(jasmine.any(Function));
             });
@@ -223,6 +225,11 @@
 
                 expect(sendTranscriptFeedbackCall.args[0].url).toEqual(state.videoTranscriptFeedback.aiTranslationsUrl + sendTranscriptFeedbackUrl);
                 expect(sendTranscriptFeedbackCall.args[0].type).toEqual('POST');
+                expect(sendTranscriptFeedbackCall.args[0].headers).toEqual({
+                    'USE-JWT-COOKIE': 'true',
+                    'X-CSRFToken': 'test-csrf-token',
+                });
+                expect(sendTranscriptFeedbackCall.args[0].xhrFields).toEqual({withCredentials: true});
                 expect(sendTranscriptFeedbackCall.args[0].dataType).toEqual('json');
                 expect(sendTranscriptFeedbackCall.args[0].data).toEqual({
                     transcript_language: currentLanguage,
