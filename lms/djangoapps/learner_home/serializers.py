@@ -149,6 +149,9 @@ class CourseRunSerializer(serializers.Serializer):
 
         With the course_modes.track_selection_options flag, the link is the track selection page of the
         learning MFE, marked as an upgrade. Otherwise it is the ecommerce payment page.
+
+        Once enrollment is closed the link is the payment page even with the flag, because track selection
+        sends a learner who cannot enroll back to the dashboard, even an enrolled one who can still upgrade.
         """
         ecommerce_payment_page = self.context.get("ecommerce_payment_page")
         verified_sku = (
@@ -156,7 +159,11 @@ class CourseRunSerializer(serializers.Serializer):
             .get(instance.course_id, {})
             .get("verified_sku")
         )
-        if verified_sku and COURSE_MODES_TRACK_SELECTION_OPTIONS.is_enabled(instance.course_id):
+        if (
+            verified_sku
+            and COURSE_MODES_TRACK_SELECTION_OPTIONS.is_enabled(instance.course_id)
+            and instance.course_overview.is_enrollment_open()
+        ):
             return get_learning_mfe_home_url(
                 course_key=instance.course_id,
                 url_fragment="track-selection",

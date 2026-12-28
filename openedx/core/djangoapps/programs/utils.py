@@ -631,7 +631,13 @@ class ProgramDataExtender:
         if is_upgrade_required:
             required_mode = CourseMode.mode_for_course(self.course_run_key, required_mode_slug)
             sku = getattr(required_mode, "sku", None)
-            if sku and COURSE_MODES_TRACK_SELECTION_OPTIONS.is_enabled(self.course_run_key):
+            # Once enrollment is closed, track selection sends the learner to the dashboard, even an enrolled one
+            # who can still upgrade, so the link is the checkout page.
+            if (
+                sku
+                and COURSE_MODES_TRACK_SELECTION_OPTIONS.is_enabled(self.course_run_key)
+                and self.course_overview.is_enrollment_open()
+            ):
                 run_mode["upgrade_url"] = get_learning_mfe_home_url(
                     course_key=self.course_run_key,
                     url_fragment="track-selection",

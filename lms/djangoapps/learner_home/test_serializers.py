@@ -281,6 +281,24 @@ class TestCourseRunSerializer(LearnerDashboardBaseTest):
             f"{settings.LEARNING_MICROFRONTEND_URL}/course/{input_data.course.id}/track-selection?intent=upgrade",
         )
 
+    @override_waffle_flag(COURSE_MODES_TRACK_SELECTION_OPTIONS, active=True)
+    def test_upgrade_url_enrollment_closed(self):
+        """Track selection sends a learner who cannot enroll to the dashboard, so they get the payment page."""
+        input_data = self.create_test_enrollment()
+        input_data.course_overview.enrollment_end = datetime.now(timezone.utc) - timedelta(days=1)
+        input_context = self.create_test_context(input_data.course.id)
+
+        output_data = CourseRunSerializer(input_data, context=input_context).data
+
+        self.assertEqual(
+            output_data["upgradeUrl"],
+            f"{input_context['ecommerce_payment_page']}?"
+            + urlencode({
+                "sku": input_context["course_mode_info"][input_data.course.id]["verified_sku"],
+                "course_run_key": str(input_data.course.id),
+            }),
+        )
+
     @override_waffle_flag(COURSE_MODES_TRACK_SELECTION_OPTIONS, active=False)
     def test_upgrade_url_track_selection_flag_disabled(self):
         input_data = self.create_test_enrollment()
