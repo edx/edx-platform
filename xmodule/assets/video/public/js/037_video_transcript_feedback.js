@@ -3,6 +3,12 @@
 
 import _ from 'underscore';
 
+// Makes the ai-translations service authenticate the learner from the LMS's JWT cookies.
+const JWT_COOKIE_AUTH = {
+    headers: {'USE-JWT-COOKIE': 'true'},
+    xhrFields: {withCredentials: true}
+};
+
 /**
  * @desc VideoTranscriptFeedback module exports a function.
  *
@@ -24,7 +30,7 @@ let VideoTranscriptFeedback = function(state) {
 
     _.bindAll(this, 'destroy', 'getFeedbackForCurrentTranscript', 'markAsPositiveFeedback', 'markAsNegativeFeedback', 'markAsEmptyFeedback',
         'selectThumbsUp', 'selectThumbsDown', 'unselectThumbsUp', 'unselectThumbsDown', 'thumbsUpClickHandler', 'thumbsDownClickHandler',
-        'sendFeedbackForCurrentTranscript', 'onHideLanguageMenu', 'getCurrentLanguage', 'loadAndSetVisibility', 'showWidget', 'hideWidget'
+        'sendFeedbackForCurrentTranscript', 'postFeedback', 'onHideLanguageMenu', 'getCurrentLanguage', 'loadAndSetVisibility', 'showWidget', 'hideWidget'
     );
 
     this.state = state;
@@ -70,9 +76,10 @@ VideoTranscriptFeedback.prototype = {
 
     getFeedbackForCurrentTranscript: function () {
         let self = this;
-        let url = self.aiTranslationsUrl + '/transcript-feedback' + '?transcript_language=' + self.currentTranscriptLanguage + '&video_id=' + self.videoId + '&user_id=' + self.userId;
+        let url = self.aiTranslationsUrl + '/transcript-feedback/' + '?transcript_language=' + self.currentTranscriptLanguage + '&video_id=' + self.videoId + '&user_id=' + self.userId;
 
         $.ajax({
+            ...JWT_COOKIE_AUTH,
             url: url,
             type: 'GET',
             success: function (data) {
@@ -161,8 +168,29 @@ VideoTranscriptFeedback.prototype = {
 
     sendFeedbackForCurrentTranscript: function (feedbackValue) {
         let self = this;
+
+        // Requests authenticated by cookie need a CSRF token from the ai-translations service itself.
+        $.ajax({
+            url: new URL('/csrf/api/v1/token', self.aiTranslationsUrl).href,
+            type: 'GET',
+            dataType: 'json',
+            xhrFields: {withCredentials: true},
+            success: function (data) {
+                self.postFeedback(feedbackValue, data.csrfToken);
+            },
+            error: function () {
+                self.markAsEmptyFeedback();
+                self.currentFeedback = null;
+            }
+        });
+    },
+
+    postFeedback: function (feedbackValue, csrfToken) {
+        let self = this;
         let url = self.aiTranslationsUrl + '/transcript-feedback/';
         $.ajax({
+            ...JWT_COOKIE_AUTH,
+            headers: {...JWT_COOKIE_AUTH.headers, 'X-CSRFToken': csrfToken},
             url: url,
             type: 'POST',
             dataType: 'json',

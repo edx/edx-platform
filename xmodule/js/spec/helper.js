@@ -195,6 +195,8 @@
                 return settings.success({
                     status: 'Completed'
                 });
+            } else if (settings.url.match(/\/csrf\/api\/v1\/token$/)) {
+                return settings.success({csrfToken: 'test-csrf-token'});
             } else if (settings.url.match(/.+transcript-feedback.+$/) && settings.type === 'GET') {
                 if (settings.url.match(/.+&video_id=error.+$/)) {
                     return settings.error();
