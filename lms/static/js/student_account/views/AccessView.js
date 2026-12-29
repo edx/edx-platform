@@ -41,6 +41,8 @@
             activeForm: '',
 
             initialize: function(options) {
+                var recaptchaScript;
+
                 /* Mix non-conflicting functions from underscore.string
                  * (all but include, contains, and reverse) into the
                  * Underscore namespace
@@ -86,6 +88,13 @@
                 this.isAccountRecoveryFeatureEnabled = options.is_account_recovery_feature_enabled || false;
                 this.is_require_third_party_auth_enabled = options.is_require_third_party_auth_enabled || false;
                 this.enable_coppa_compliance = options.enable_coppa_compliance;
+                this.recaptchaSiteKey = options.recaptcha_site_key;
+                if (this.recaptchaSiteKey) {
+                    recaptchaScript = document.createElement('script');
+                    recaptchaScript.src = 'https://www.google.com/recaptcha/enterprise.js?render='
+                        + this.recaptchaSiteKey;
+                    document.head.appendChild(recaptchaScript);
+                }
 
                 // The login view listens for 'sync' events from the reset model
                 this.resetModel = new PasswordResetModel({}, {
@@ -155,6 +164,7 @@
                         fields: data.fields,
                         model: model,
                         resetModel: this.resetModel,
+                        recaptchaSiteKey: this.recaptchaSiteKey,
                         accountRecoveryModel: this.accountRecoveryModel,
                         thirdPartyAuth: this.thirdPartyAuth,
                         accountActivationMessages: this.accountActivationMessages,

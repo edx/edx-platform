@@ -157,6 +157,65 @@
                 expect(authComplete).toBe(true);
             });
 
+            describe('with a reCAPTCHA site key', function() {
+                var execute;
+
+                var expectLoginSentOnce = function(token) {
+                    AjaxHelpers.expectRequest(
+                        requests, 'POST',
+                        FORM_DESCRIPTION.submit_url,
+                        $.param($.extend({}, USER_DATA, {captcha_token: token}))
+                    );
+                    jasmine.clock().tick(5001);
+                    expect(requests.length).toBe(1);
+                };
+
+                beforeEach(function() {
+                    jasmine.clock().install();
+                    execute = jasmine.createSpy('execute');
+                    window.grecaptcha = {
+                        enterprise: {ready: function(callback) { callback(); }, execute: execute}
+                    };
+                    createLoginView(this);
+                    view.recaptchaSiteKey = 'site-key';
+                });
+
+                afterEach(function() {
+                    delete window.grecaptcha;
+                    jasmine.clock().uninstall();
+                });
+
+                it('sends the token', function() {
+                    execute.and.returnValue({then: function(resolve) { resolve('token'); }});
+                    submitForm(true);
+                    expect(execute).toHaveBeenCalledWith('site-key', {action: 'submit_login_form'});
+                    expectLoginSentOnce('token');
+                });
+
+                it('still logs in when reCAPTCHA rejects', function() {
+                    execute.and.returnValue({then: function(resolve, reject) { reject(new Error()); }});
+                    submitForm(true);
+                    expectLoginSentOnce('');
+                });
+
+                it('still logs in when reCAPTCHA throws', function() {
+                    execute.and.throwError('Invalid site key');
+                    submitForm(true);
+                    expectLoginSentOnce('');
+                });
+
+                it('still logs in when reCAPTCHA never answers', function() {
+                    var lateAnswer;
+                    execute.and.returnValue({then: function(resolve) { lateAnswer = resolve; }});
+                    submitForm(true);
+                    jasmine.clock().tick(4999);
+                    expect(requests.length).toBe(0);
+                    jasmine.clock().tick(1);
+                    lateAnswer('late-token');
+                    expectLoginSentOnce('');
+                });
+            });
+
             it('sends analytics info containing the enrolled course ID', function() {
                 var expectedData;
 
