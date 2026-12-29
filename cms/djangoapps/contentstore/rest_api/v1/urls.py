@@ -6,6 +6,7 @@ from django.urls import path, re_path
 from openedx.core.constants import COURSE_ID_PATTERN
 
 from .views import (
+    AuthoringAssistantChatView,
     ContainerChildrenView,
     ContainerHandlerView,
     CourseAnalysisReportStatusView,
@@ -161,6 +162,10 @@ urlpatterns = [
     re_path(
         fr'^course_optimizer/analysis/{COURSE_ID_PATTERN}/status$',
         CourseAnalysisReportStatusView.as_view(), name='course_analysis_report_status'
+    ),
+    re_path(
+        fr'^authoring_assistant_chat(?:/{COURSE_ID_PATTERN})?$',
+        AuthoringAssistantChatView.as_view(), name='authoring_assistant_chat'
     ),
 
     # Authoring API

@@ -1,6 +1,7 @@
 """
 Serializers for v1 contentstore API.
 """
+from .authoring_assistant import AuthoringAssistantChatSerializer, AuthoringAssistantMessageSerializer
 from .certificates import CourseCertificatesSerializer
 from .course_details import CourseDetailsSerializer
 from .course_index import CourseIndexSerializer

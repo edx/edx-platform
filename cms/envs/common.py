@@ -1811,6 +1811,28 @@ MEILISEARCH_PUBLIC_URL = "http://meilisearch.example.com"
 MEILISEARCH_INDEX_PREFIX = ""
 MEILISEARCH_API_KEY = "devkey"
 
+# .. setting_name: AUTHORING_ASSISTANT_API_URL
+# .. setting_default: ''
+# .. setting_description: URL of the chat API that answers the questions to the
+#    Authoring Assistant. Only Studio calls it, the browser never does.
+AUTHORING_ASSISTANT_API_URL = ''
+# .. setting_name: AUTHORING_ASSISTANT_CLIENT_ID
+# .. setting_default: ''
+# .. setting_description: Tells AUTHORING_ASSISTANT_API_URL which of its clients
+#    asks, and with that which model and which instructions to use.
+AUTHORING_ASSISTANT_CLIENT_ID = ''
+# .. setting_name: AUTHORING_ASSISTANT_REQUEST_TIMEOUT_SECONDS
+# .. setting_default: 20
+# .. setting_description: How long to wait for an answer of
+#    AUTHORING_ASSISTANT_API_URL. The Studio request waits for it as well.
+AUTHORING_ASSISTANT_REQUEST_TIMEOUT_SECONDS = 20
+# .. setting_name: AUTHORING_ASSISTANT_RATE_LIMIT
+# .. setting_default: '20/minute'
+# .. setting_description: Per-user rate limit for questions to the Authoring
+#    Assistant, as a rate string for the DRF ``UserRateThrottle``. Every
+#    question costs money and keeps a Studio worker busy until the answer is in.
+AUTHORING_ASSISTANT_RATE_LIMIT = '20/minute'
+
 # .. setting_name: COURSE_ANALYSIS_WORKFLOW_URL
 # .. setting_default: ''
 # .. setting_description: Base URL of the Course Optimizer extended-report
