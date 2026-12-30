@@ -192,6 +192,46 @@
                     expectLoginSentOnce('token');
                 });
 
+                describe('when the script has not loaded', function() {
+                    var grecaptcha;
+
+                    beforeEach(function() {
+                        grecaptcha = window.grecaptcha;
+                        delete window.grecaptcha;
+                        appendSetFixtures('<script id="recaptcha-script" type="text/plain"></script>');
+                    });
+
+                    it('waits for it and sends the token', function() {
+                        execute.and.returnValue({then: function(resolve) { resolve('token'); }});
+                        submitForm(true);
+                        expect(requests.length).toBe(0);
+                        window.grecaptcha = grecaptcha;
+                        document.getElementById('recaptcha-script').dispatchEvent(new Event('load'));
+                        expectLoginSentOnce('token');
+                    });
+
+                    it('logs in without waiting longer if it fails to load', function() {
+                        submitForm(true);
+                        expect(requests.length).toBe(0);
+                        document.getElementById('recaptcha-script').dispatchEvent(new Event('error'));
+                        expectLoginSentOnce('');
+                    });
+
+                    it('logs in straight away if it already failed to load', function() {
+                        $('#recaptcha-script').remove();
+                        submitForm(true);
+                        expectLoginSentOnce('');
+                    });
+
+                    it('logs in after 5 seconds if it never loads', function() {
+                        submitForm(true);
+                        jasmine.clock().tick(4999);
+                        expect(requests.length).toBe(0);
+                        jasmine.clock().tick(1);
+                        expectLoginSentOnce('');
+                    });
+                });
+
                 it('still logs in when reCAPTCHA rejects', function() {
                     execute.and.returnValue({then: function(resolve, reject) { reject(new Error()); }});
                     submitForm(true);

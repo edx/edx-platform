@@ -89,10 +89,16 @@
                 this.is_require_third_party_auth_enabled = options.is_require_third_party_auth_enabled || false;
                 this.enable_coppa_compliance = options.enable_coppa_compliance;
                 this.recaptchaSiteKey = options.recaptcha_site_key;
-                if (this.recaptchaSiteKey) {
+                if (this.recaptchaSiteKey && !document.getElementById('recaptcha-script')) {
                     recaptchaScript = document.createElement('script');
+                    recaptchaScript.id = 'recaptcha-script';
                     recaptchaScript.src = 'https://www.google.com/recaptcha/enterprise.js?render='
                         + this.recaptchaSiteKey;
+                    // Remove a script that failed to load, so that forms do not wait for it.
+                    // jQuery's remove() would also drop the listener of a form that is already waiting.
+                    recaptchaScript.onerror = function() {
+                        recaptchaScript.parentNode.removeChild(recaptchaScript);
+                    };
                     document.head.appendChild(recaptchaScript);
                 }
 

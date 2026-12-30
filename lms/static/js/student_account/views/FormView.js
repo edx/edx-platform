@@ -312,25 +312,38 @@
                 var model = this.model,
                     siteKey = this.recaptchaSiteKey,
                     action = this.recaptchaActions[this.formType],
-                    recaptcha = window.grecaptcha && window.grecaptcha.enterprise,
+                    $script = $('#recaptcha-script'),
                     save = _.once(function(token) {
                         model.set('captcha_token', token || '');
                         model.save();
-                    });
+                    }),
+                    requestToken = function() {
+                        var recaptcha = window.grecaptcha && window.grecaptcha.enterprise;
+                        if (!recaptcha) {
+                            save();
+                            return;
+                        }
+                        recaptcha.ready(function() {
+                            try {
+                                recaptcha.execute(siteKey, {action: action}).then(save, function() { save(); });
+                            } catch (e) {
+                                save();
+                            }
+                        });
+                    };
 
-                if (!siteKey || !action || !recaptcha) {
+                if (!siteKey || !action) {
                     model.save();
                     return;
                 }
                 // Never let a reCAPTCHA problem block the form
                 setTimeout(save, 5000);
-                recaptcha.ready(function() {
-                    try {
-                        recaptcha.execute(siteKey, {action: action}).then(save, function() { save(); });
-                    } catch (e) {
-                        save();
-                    }
-                });
+                if (!window.grecaptcha && $script.length) {
+                    // The form was submitted before the script finished loading
+                    $script.one('load', requestToken).one('error', function() { save(); });
+                } else {
+                    requestToken();
+                }
             },
 
             /* Allows extended views to add custom
