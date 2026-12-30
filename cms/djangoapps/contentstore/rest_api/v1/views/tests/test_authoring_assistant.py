@@ -11,6 +11,8 @@ import requests
 from django.test import override_settings
 from django.urls import reverse
 from edx_toggles.toggles.testutils import override_waffle_flag
+from opaque_keys.edx.locator import LibraryLocator
+from organizations.tests.factories import OrganizationFactory
 from rest_framework import status
 
 from cms.djangoapps.contentstore.tests.utils import CourseTestCase
@@ -21,8 +23,10 @@ from common.djangoapps.student.roles import (
     CourseInstructorRole,
     CourseLimitedStaffRole,
     CourseStaffRole,
+    LibraryUserRole,
     OrgContentCreatorRole,
 )
+from openedx.core.djangoapps.content_libraries import api as library_api
 
 VIEW_MODULE = 'cms.djangoapps.contentstore.rest_api.v1.views.authoring_assistant'
 CHAT_API_URL = 'https://chat.example.com/v1/message'
@@ -63,6 +67,15 @@ class AuthoringAssistantChatViewTest(CourseTestCase):
     def get_url(self, **kwargs):
         """ The address of the chat, with or without a course. """
         return reverse('cms.djangoapps.contentstore:v1:authoring_assistant_chat', kwargs=kwargs)
+
+    def assert_access(self, client, has_access, **kwargs):
+        """ The chat API and the flag, which shows the chat button, must agree about the access. """
+        chat_response = client.ajax_post(self.get_url(**kwargs), self.question)
+        flags_response = client.get(reverse('cms.djangoapps.contentstore:v1:course_waffle_flags', kwargs=kwargs))
+
+        assert chat_response.status_code == (status.HTTP_200_OK if has_access else status.HTTP_403_FORBIDDEN)
+        assert flags_response.json()['enable_authoring_assistant_chatbot'] is has_access
+        assert self.mock_post.called is has_access
 
     def test_answers_a_question(self):
         self.mock_post.return_value = http_response(json.dumps([
@@ -149,10 +162,7 @@ class AuthoringAssistantChatViewTest(CourseTestCase):
         # The access to one course does not give access to the chat of another one.
         CourseInstructorRole(self.course.id.replace(run='other')).add_users(user)
 
-        response = client.ajax_post(self.url, self.question)
-
-        assert response.status_code == status.HTTP_403_FORBIDDEN
-        self.mock_post.assert_not_called()
+        self.assert_access(client, False, course_id=str(self.course.id))
 
     def test_invalid_course_id(self):
         response = self.client.ajax_post(self.get_url(course_id='not+a+course'), self.question)
@@ -167,33 +177,48 @@ class AuthoringAssistantChatViewTest(CourseTestCase):
         self.mock_post.assert_not_called()
 
     @ddt.data(
-        (CourseInstructorRole, status.HTTP_200_OK),
-        (CourseStaffRole, status.HTTP_200_OK),
+        (CourseInstructorRole, True),
+        (CourseStaffRole, True),
         # These two have no access to Studio.
-        (CourseLimitedStaffRole, status.HTTP_403_FORBIDDEN),
-        (CourseBetaTesterRole, status.HTTP_403_FORBIDDEN),
+        (CourseLimitedStaffRole, False),
+        (CourseBetaTesterRole, False),
     )
     @ddt.unpack
-    def test_course_team_without_a_course(self, role, expected_status):
+    def test_course_team_without_a_course(self, role, has_access):
         client, user = self.create_non_staff_authed_user_client()
         role(self.course.id).add_users(user)
 
-        assert client.ajax_post(self.get_url(), self.question).status_code == expected_status
+        self.assert_access(client, has_access)
+
+    @ddt.data(
+        library_api.AccessLevel.ADMIN_LEVEL,
+        library_api.AccessLevel.AUTHOR_LEVEL,
+        library_api.AccessLevel.READ_LEVEL,
+    )
+    def test_library_team_without_a_course(self, access_level):
+        client, user = self.create_non_staff_authed_user_client()
+        library = library_api.create_library(org=OrganizationFactory(), slug='lib', title='Library')
+        library_api.set_library_user_permissions(library.key, user, access_level)
+
+        self.assert_access(client, True)
+
+    def test_legacy_library_user_without_a_course(self):
+        client, user = self.create_non_staff_authed_user_client()
+        LibraryUserRole(LibraryLocator('edX', 'lib')).add_users(user)
+
+        self.assert_access(client, True)
 
     @ddt.data(CourseCreatorRole(), OrgContentCreatorRole('edX'))
     def test_course_creator_without_a_course(self, role):
         client, user = self.create_non_staff_authed_user_client()
         role.add_users(user)
 
-        assert client.ajax_post(self.get_url(), self.question).status_code == status.HTTP_200_OK
+        self.assert_access(client, True)
 
     def test_learner_without_a_course(self):
         client, _ = self.create_non_staff_authed_user_client()
 
-        response = client.ajax_post(self.get_url(), self.question)
-
-        assert response.status_code == status.HTTP_403_FORBIDDEN
-        self.mock_post.assert_not_called()
+        self.assert_access(client, False)
 
     def test_inactive_author(self):
         client, user = self.create_non_staff_authed_user_client()
@@ -201,10 +226,8 @@ class AuthoringAssistantChatViewTest(CourseTestCase):
         user.is_active = False
         user.save()
 
-        responses = [client.ajax_post(url, self.question) for url in (self.url, self.get_url())]
-
-        assert [response.status_code for response in responses] == [status.HTTP_403_FORBIDDEN] * 2
-        self.mock_post.assert_not_called()
+        self.assert_access(client, False, course_id=str(self.course.id))
+        self.assert_access(client, False)
 
     def test_rate_limit(self):
         with patch(f'{VIEW_MODULE}.AuthoringAssistantChatThrottle.rate', '1/minute'):

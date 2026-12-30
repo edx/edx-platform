@@ -14,35 +14,14 @@ from rest_framework.throttling import UserRateThrottle
 from rest_framework.views import APIView
 
 from cms.djangoapps.contentstore.toggles import enable_authoring_assistant_chatbot
-from common.djangoapps.student.auth import has_course_author_access, user_has_role
-from common.djangoapps.student.models import CourseAccessRole
-from common.djangoapps.student.roles import (
-    CourseCreatorRole,
-    CourseInstructorRole,
-    CourseStaffRole,
-    OrgContentCreatorRole,
-)
 from openedx.core.lib.api.view_utils import DeveloperErrorViewMixin, validate_course_key, view_auth_classes
 
+from ..permissions import can_use_authoring_assistant
 from ..serializers import AuthoringAssistantChatSerializer, AuthoringAssistantMessageSerializer
 
 log = logging.getLogger(__name__)
 
 MAX_MESSAGES = 20
-
-
-def _is_author(user, course_key) -> bool:
-    """
-    Whether the user is an author of the course.
-
-    Without a course: whether the user can create courses or is on the team of any course. It is not enough to be
-    signed in, because learners can open Studio home too.
-    """
-    if course_key:
-        return has_course_author_access(user, course_key)
-    return user.is_active and (user_has_role(user, CourseCreatorRole()) or CourseAccessRole.objects.filter(
-        user=user, role__in=[CourseInstructorRole.ROLE, CourseStaffRole.ROLE, OrgContentCreatorRole.ROLE],
-    ).exists())
 
 
 class AuthoringAssistantChatThrottle(UserRateThrottle):
@@ -75,7 +54,7 @@ class AuthoringAssistantChatView(DeveloperErrorViewMixin, APIView):
             200: "The answer.",
             400: "The question is not valid, or the chatbot is not enabled.",
             401: "The requester is not authenticated.",
-            403: "The requester cannot access the specified course, or is not a course author.",
+            403: "The requester cannot access the specified course, or is not an author of any course or library.",
             429: "The requester has exceeded the per-user rate limit.",
             502: "The chat API did not answer.",
         },
@@ -109,7 +88,7 @@ class AuthoringAssistantChatView(DeveloperErrorViewMixin, APIView):
         ```
         """
         course_key = validate_course_key(course_id) if course_id else None
-        if not _is_author(request.user, course_key):
+        if not can_use_authoring_assistant(request.user, course_key):
             self.permission_denied(request)
 
         if not enable_authoring_assistant_chatbot(course_key):
