@@ -2,19 +2,27 @@
 Classes that override default django-oauth-toolkit behavior
 """
 
-
+import logging
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from django.contrib.auth import authenticate, get_user_model
+from django.db.models import Q
 from django.db.models.signals import pre_save
 from django.dispatch import receiver
 from oauth2_provider.models import AccessToken
 from oauth2_provider.oauth2_validators import OAuth2Validator
 from oauth2_provider.scopes import get_scopes_backend
-from zoneinfo import ZoneInfo
+
+from common.djangoapps.student.models import LoginFailures
+from common.djangoapps.util.password_policy_validators import normalize_password
 
 from ..models import RestrictedApplication
+
 # pylint: disable=W0223
+
+
+AUDIT_LOG = logging.getLogger("audit")
 
 
 @receiver(pre_save, sender=AccessToken)
@@ -37,13 +45,33 @@ class EdxOAuth2Validator(OAuth2Validator):
     def validate_user(self, username, password, client, request, *args, **kwargs):
         """
         Authenticate users, but allow inactive users (with u.is_active == False)
-        to authenticate.
+        to authenticate. Enforces the same account lockout as the login view.
         """
-        user = self._authenticate(username=username, password=password)
-        if user is not None:
-            request.user = user
-            return True
-        return False
+        lockout_enabled = LoginFailures.is_feature_enabled()
+        users = self._find_user(username) if lockout_enabled else []
+
+        for user in users:
+            if LoginFailures.is_user_locked_out(user):
+                AUDIT_LOG.warning("OAuth password grant blocked - user.id %s is locked out", user.id)
+                return False
+
+        authenticated_user = self._authenticate(username=username, password=normalize_password(password))
+        if authenticated_user is None:
+            for user in users:
+                LoginFailures.increment_lockout_counter(user)
+            return False
+
+        if lockout_enabled:
+            LoginFailures.clear_lockout_counter(authenticated_user)
+        request.user = authenticated_user
+        return True
+
+    def _find_user(self, identifier):
+        """
+        Return every user that `_authenticate` could match: one user's username
+        may be the same as another user's email.
+        """
+        return list(get_user_model().objects.filter(Q(username=identifier) | Q(email=identifier)))
 
     def _authenticate(self, username, password):
         """
