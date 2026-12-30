@@ -1,5 +1,6 @@
 """API View for the chat with the Authoring Assistant."""
 
+import json
 import logging
 from itertools import dropwhile
 
@@ -21,7 +22,27 @@ from ..serializers import AuthoringAssistantChatSerializer, AuthoringAssistantMe
 
 log = logging.getLogger(__name__)
 
+# Much shorter than the timeout for the answer, so that a chat API that is down does not keep Studio workers busy.
+CONNECT_TIMEOUT_SECONDS = 1
+# Limits for the conversation that goes to the chat API. The size is in characters of JSON, because a letter that is not
+# ASCII counts 6 times there, and it needs more tokens too: 60,000 are 13,000 tokens of English or 34,000 of Chinese.
 MAX_MESSAGES = 20
+MAX_CONVERSATION_SIZE = 60_000
+
+
+def _get_newest_messages(messages: list[dict]) -> list[dict]:
+    """
+    Return the new question and as many of the messages before it as the limits allow.
+    """
+    newest_messages: list[dict] = []
+    size = 0
+    for message in reversed(messages[-MAX_MESSAGES:]):
+        size += len(json.dumps(message))
+        if newest_messages and size > MAX_CONVERSATION_SIZE:
+            break
+        newest_messages.insert(0, message)
+    # A conversation starts with a question, also when the older messages are left out.
+    return list(dropwhile(lambda message: message['role'] == 'assistant', newest_messages))
 
 
 class AuthoringAssistantChatThrottle(UserRateThrottle):
@@ -99,7 +120,6 @@ class AuthoringAssistantChatView(DeveloperErrorViewMixin, APIView):
 
         serializer = AuthoringAssistantChatSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        newest_messages = serializer.data['messages'][-MAX_MESSAGES:]
 
         try:
             response = requests.post(
@@ -107,10 +127,9 @@ class AuthoringAssistantChatView(DeveloperErrorViewMixin, APIView):
                 json={
                     'client_id': settings.AUTHORING_ASSISTANT_CLIENT_ID,
                     'conversation_id': serializer.data['conversation_id'],
-                    # A conversation starts with a question, also when the older messages are left out.
-                    'messages': list(dropwhile(lambda message: message['role'] == 'assistant', newest_messages)),
+                    'messages': _get_newest_messages(serializer.data['messages']),
                 },
-                timeout=settings.AUTHORING_ASSISTANT_REQUEST_TIMEOUT_SECONDS,
+                timeout=(CONNECT_TIMEOUT_SECONDS, settings.AUTHORING_ASSISTANT_REQUEST_TIMEOUT_SECONDS),
             )
             response.raise_for_status()
             answer = AuthoringAssistantMessageSerializer(data=response.json()[-1])

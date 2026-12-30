@@ -95,7 +95,7 @@ class AuthoringAssistantChatViewTest(CourseTestCase):
         self.mock_post.assert_called_once_with(
             CHAT_API_URL,
             json={'client_id': 'studio-client', **self.question},
-            timeout=20,
+            timeout=(1, 20),
         )
 
     def test_only_sends_the_newest_messages(self):
@@ -108,6 +108,28 @@ class AuthoringAssistantChatViewTest(CourseTestCase):
 
         # The first of the 20 newest messages is an answer. A conversation starts with a question.
         assert self.mock_post.call_args.kwargs['json']['messages'] == self.question['messages'][-19:]
+
+    @ddt.data(
+        ('a', 19_000, 3),
+        # Now the oldest question does not fit any more, and an answer cannot come first.
+        ('a', 20_000, 1),
+        # This letter has 6 characters in JSON.
+        ('आ', 3_000, 3),
+        ('आ', 4_000, 1),
+        # The new question is always sent.
+        ('आ', 20_000, 1),
+    )
+    @ddt.unpack
+    def test_leaves_out_old_messages_when_there_is_too_much_text(self, letter, length, expected_count):
+        self.question['messages'] = [
+            {'role': 'user', 'content': 'a' * 20_000},
+            {'role': 'assistant', 'content': 'a' * 20_000},
+            {'role': 'user', 'content': letter * length},
+        ]
+
+        self.client.ajax_post(self.url, self.question)
+
+        assert self.mock_post.call_args.kwargs['json']['messages'] == self.question['messages'][-expected_count:]
 
     @ddt.data(
         {'conversation_id': 'not-a-uuid'},
