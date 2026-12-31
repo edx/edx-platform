@@ -6,6 +6,8 @@ from rest_framework import serializers
 
 from cms.djangoapps.contentstore import toggles
 
+from ..permissions import can_use_authoring_assistant
+
 
 class CourseWaffleFlagsSerializer(serializers.Serializer):
     """
@@ -216,6 +218,11 @@ class CourseWaffleFlagsSerializer(serializers.Serializer):
     def get_enable_authoring_assistant_chatbot(self, obj):
         """
         Method to get the enable_authoring_assistant_chatbot waffle flag
+
+        False for a user that the chat API refuses, because the flag shows the chat button.
         """
         course_key = self.get_course_key()
-        return toggles.enable_authoring_assistant_chatbot(course_key)
+        return (
+            toggles.enable_authoring_assistant_chatbot(course_key)
+            and can_use_authoring_assistant(self.context["user"], course_key)
+        )

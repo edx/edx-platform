@@ -1,6 +1,7 @@
 """
 Views for v1 contentstore API.
 """
+from .authoring_assistant import AuthoringAssistantChatView
 from .certificates import CourseCertificatesView
 from .course_details import CourseDetailsView
 from .course_index import ContainerChildrenView, CourseIndexView

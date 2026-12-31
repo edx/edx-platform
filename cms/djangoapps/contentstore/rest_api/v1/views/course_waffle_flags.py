@@ -69,7 +69,7 @@ class CourseWaffleFlagsView(APIView):
         """
         course_key = CourseKey.from_string(course_id) if course_id else None
         serializer = CourseWaffleFlagsSerializer(
-            context={"course_key": course_key}, data={}
+            context={"course_key": course_key, "user": request.user}, data={}
         )
         serializer.is_valid(raise_exception=True)
         return Response(serializer.data)
