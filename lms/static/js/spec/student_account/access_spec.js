@@ -54,7 +54,9 @@
                 ),
                 THIRD_PARTY_COMPLETE_URL = '/auth/complete/provider/';
 
-            var ajaxSpyAndInitialize = function(that, mode, nextUrl, finishAuthUrl, createAccountOption) {
+            var ajaxSpyAndInitialize = function(
+                that, mode, nextUrl, finishAuthUrl, createAccountOption, recaptchaSiteKey
+            ) {
                 var options = {
                         initial_mode: mode,
                         third_party_auth: {
@@ -68,7 +70,8 @@
                         login_form_desc: FORM_DESCRIPTION,
                         registration_form_desc: FORM_DESCRIPTION,
                         password_reset_form_desc: FORM_DESCRIPTION,
-                        account_creation_allowed: createAccountOption
+                        account_creation_allowed: createAccountOption,
+                        recaptcha_site_key: recaptchaSiteKey
                     },
                     $logistrationElement = $('#login-and-registration-container');
 
@@ -118,6 +121,28 @@
 
             afterEach(function() {
                 Backbone.history.stop();
+            });
+
+            it('loads the reCAPTCHA script once and passes the site key to the login form', function() {
+                spyOn(document.head, 'appendChild').and.callFake(function(script) {
+                    // Add it without a source, so that the test makes no network request
+                    script.removeAttribute('src');
+                    $('#login-and-registration-container').after(script);
+                });
+
+                ajaxSpyAndInitialize(this, 'login', undefined, undefined, undefined, 'site-key');
+                expect(view.subview.login.recaptchaSiteKey).toEqual('site-key');
+                view.initialize({
+                    initial_mode: 'login',
+                    third_party_auth: {},
+                    login_form_desc: FORM_DESCRIPTION,
+                    recaptcha_site_key: 'site-key'
+                });
+                expect(document.head.appendChild.calls.count()).toBe(1);
+
+                // A script that fails to load is removed
+                document.getElementById('recaptcha-script').onerror();
+                expect(document.getElementById('recaptcha-script')).toBe(null);
             });
 
             it('can initially display the login form', function() {

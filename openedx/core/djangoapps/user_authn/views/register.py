@@ -4,6 +4,7 @@ Registration related views.
 
 
 import datetime
+import hashlib
 import json
 import logging
 import math
@@ -11,6 +12,7 @@ import math
 from django.conf import settings
 from django.contrib.auth import login as django_login
 from django.contrib.auth.models import User  # lint-amnesty, pylint: disable=imported-auth-user
+from django.core.cache import cache
 from django.core.exceptions import NON_FIELD_ERRORS, PermissionDenied
 from django.core.validators import ValidationError
 from django.db import transaction
@@ -94,6 +96,9 @@ from edx_django_utils.user import generate_password  # lint-amnesty, pylint: dis
 
 log = logging.getLogger("edx.student")
 AUDIT_LOG = logging.getLogger("audit")
+
+# Set in the session once its running third party auth pipeline has been used for a registration.
+PIPELINE_REGISTRATION_KEY = 'third_party_auth_pipeline_registration'
 
 
 # Used as the name of the user attribute for tracking affiliate registrations
@@ -199,15 +204,7 @@ def create_account_with_params(request, params):  # pylint: disable=too-many-sta
     # in case user is registering via third party (Google, Facebook) and pipeline has expired, show appropriate
     # error message
     if is_third_party_auth_enabled and ('social_auth_provider' in params and not pipeline.running(request)):
-        raise ValidationError(
-            {
-                'session_expired': [
-                    _("Registration using {provider} has timed out.").format(
-                        provider=params.get('social_auth_provider'))
-                ],
-                'error_code': 'tpa-session-expired',
-            }
-        )
+        raise _tpa_session_expired_error(params.get('social_auth_provider'))
 
     if is_third_party_auth_enabled:
         set_custom_attribute('register_user_tpa', pipeline.running(request))
@@ -228,18 +225,30 @@ def create_account_with_params(request, params):  # pylint: disable=too-many-sta
     custom_form = get_registration_extension_form(data=params)
     is_marketable = params.get('marketing_emails_opt_in') in ['true', '1']
 
-    # Perform operations within a transaction that are critical to account creation
-    with outer_atomic():
-        # first, create the account
-        (user, profile, registration) = do_create_account(form, custom_form)
+    pipeline_claim = None
+    if is_third_party_auth_enabled and not third_party_auth_credentials_in_api:
+        pipeline_claim = _claim_running_pipeline(request, params)
 
-        third_party_provider, running_pipeline = _link_user_to_third_party_provider(
-            is_third_party_auth_enabled, third_party_auth_credentials_in_api, user, request, params,
-        )
+    try:
+        # Perform operations within a transaction that are critical to account creation
+        with outer_atomic():
+            # first, create the account
+            (user, profile, registration) = do_create_account(form, custom_form)
 
-        new_user = authenticate_new_user(request, user.username, form.cleaned_data['password'])
-        django_login(request, new_user)
-        request.session.set_expiry(0)
+            third_party_provider, running_pipeline = _link_user_to_third_party_provider(
+                is_third_party_auth_enabled, third_party_auth_credentials_in_api, user, request, params,
+            )
+
+            new_user = authenticate_new_user(request, user.username, form.cleaned_data['password'])
+            django_login(request, new_user)
+            request.session.set_expiry(0)
+            if pipeline_claim:
+                request.session[PIPELINE_REGISTRATION_KEY] = True
+    except Exception:
+        # No account was created, so let the user correct the form and try again.
+        if pipeline_claim:
+            cache.delete(pipeline_claim)
+        raise
 
     try:
         _record_is_marketable_attribute(is_marketable, new_user)
@@ -307,6 +316,53 @@ def create_account_with_params(request, params):  # pylint: disable=too-many-sta
     # and is not yet an active user.
     is_new_user(form.cleaned_data['password'], new_user)
     return new_user
+
+
+def _tpa_session_expired_error(provider_name):
+    """
+    Return the error for a registration whose third party auth session can't be used (any more).
+    """
+    return ValidationError(
+        {
+            'session_expired': [
+                _("Registration using {provider} has timed out.").format(provider=provider_name)
+            ],
+            'error_code': 'tpa-session-expired',
+        }
+    )
+
+
+def _claim_running_pipeline(request, params):
+    """
+    Reserve the running third party auth pipeline, if any, for this registration.
+
+    Each pipeline can be used for one registration. The pipeline itself is left in place, because it is
+    still needed to link the new account to the third party account.
+
+    The claim is on the session that holds the pipeline and not on the partial pipeline token, because the
+    token changes whenever the pipeline is resumed.
+
+    Returns the cache key of the claim, or None if no pipeline is running.
+    Raises ValidationError if the pipeline is already used by another registration.
+    """
+    running_pipeline = pipeline.get(request)
+    session_key = request.session.session_key
+    if not running_pipeline or not session_key:
+        return None
+
+    # `cache.add` is atomic, so only one of several parallel requests gets the claim. The session key changes
+    # when the new user is logged in. From then on, the marker in the session applies.
+    claim = f'user_authn.registration_pipeline.{hashlib.sha256(session_key.encode()).hexdigest()}'
+    if (
+        request.session.get(PIPELINE_REGISTRATION_KEY)
+        or not cache.add(claim, True, settings.SESSION_COOKIE_AGE)
+    ):
+        provider_name = params.get('social_auth_provider')
+        if not provider_name:
+            third_party_provider = provider.Registry.get_from_pipeline(running_pipeline)
+            provider_name = third_party_provider.name if third_party_provider else running_pipeline['backend']
+        raise _tpa_session_expired_error(provider_name)
+    return claim
 
 
 def is_new_user(password, user):

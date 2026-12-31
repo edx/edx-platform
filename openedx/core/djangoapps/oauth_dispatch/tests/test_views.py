@@ -12,12 +12,16 @@ import httpretty
 from django.conf import settings
 from django.test import RequestFactory, TestCase
 from django.urls import reverse
-from edx_toggles.toggles.testutils import override_waffle_switch
+from edx_toggles.toggles.testutils import override_waffle_flag, override_waffle_switch
 from oauth2_provider import models as dot_models
+from openedx_filters.learning.filters import StudentLoginRequested
 
 from common.djangoapps.student.tests.factories import UserFactory
 from common.djangoapps.third_party_auth.tests.utils import ThirdPartyOAuthTestMixin, ThirdPartyOAuthTestMixinGoogle
-from openedx.core.djangoapps.oauth_dispatch.toggles import DISABLE_JWT_FOR_MOBILE
+from openedx.core.djangoapps.oauth_dispatch.toggles import (
+    DISABLE_JWT_FOR_MOBILE,
+    ENABLE_LOGIN_FILTER_FOR_PASSWORD_GRANT,
+)
 
 from . import mixins
 
@@ -122,6 +126,73 @@ class _DispatchingViewTestCase(TestCase):
         Return a dictionary to be used as the body of the POST request
         """
         raise NotImplementedError()
+
+
+@ddt.ddt
+@patch('openedx.core.djangoapps.oauth_dispatch.dot_overrides.validators.StudentLoginRequested.run_filter')
+class TestPasswordGrantLoginFilter(_DispatchingViewTestCase):
+    """
+    Test that the login filter runs for the password grant if it is enabled.
+    """
+    URLS = ('/oauth2/access_token', '/_o/token/')
+
+    def _post_body(self, user, client, token_type=None, scope=None, asymmetric_jwt=False):
+        """Return the body of a password grant request."""
+        return {
+            'client_id': client.client_id,
+            'grant_type': 'password',
+            'username': user.username,
+            'password': self.TEST_PASSWORD,
+        }
+
+    def _post(self, url='/oauth2/access_token', **extra):
+        """Request a token with the user's username and password."""
+        return self.client.post(url, {**self._post_body(self.user, self.dot_app), **extra})
+
+    def test_filter_not_run_by_default(self, mock_run_filter):
+        assert self._post().status_code == 200
+        mock_run_filter.assert_not_called()
+
+    @ddt.data(*URLS)
+    @override_waffle_flag(ENABLE_LOGIN_FILTER_FOR_PASSWORD_GRANT, active=True)
+    def test_login_allowed_by_filter(self, url, mock_run_filter):
+        for username in (self.user.username, self.user.email):
+            response = self._post(url, username=username)
+            assert response.status_code == 200
+            assert 'access_token' in response.json()
+            mock_run_filter.assert_called_with(user=self.user)
+
+    @ddt.data(*URLS)
+    @override_waffle_flag(ENABLE_LOGIN_FILTER_FOR_PASSWORD_GRANT, active=True)
+    def test_login_prevented_by_filter(self, url, mock_run_filter):
+        mock_run_filter.side_effect = StudentLoginRequested.PreventLogin('Please try again.', error_code='some-code')
+
+        with patch('openedx.core.djangoapps.oauth_dispatch.dot_overrides.validators.authenticate') as mock_authenticate:
+            response = self._post(url)
+
+        assert response.status_code == 400
+        assert response.json() == {
+            'error': 'invalid_grant', 'error_description': 'Please try again.', 'error_code': 'some-code',
+        }
+        mock_authenticate.assert_not_called()
+
+    @override_waffle_flag(ENABLE_LOGIN_FILTER_FOR_PASSWORD_GRANT, active=True)
+    def test_unknown_user(self, mock_run_filter):
+        response = self._post(username='unknown')
+        assert response.status_code == 400
+        assert 'error_code' not in response.json()
+        mock_run_filter.assert_called_once_with(user=None)
+
+    @override_waffle_flag(ENABLE_LOGIN_FILTER_FOR_PASSWORD_GRANT, active=True)
+    def test_filter_not_run_for_refresh_token(self, mock_run_filter):
+        refresh_token = self._post().json()['refresh_token']
+        mock_run_filter.reset_mock()
+
+        response = self.client.post('/oauth2/access_token', {
+            'client_id': self.dot_app.client_id, 'grant_type': 'refresh_token', 'refresh_token': refresh_token,
+        })
+        assert response.status_code == 200
+        mock_run_filter.assert_not_called()
 
 
 @ddt.ddt

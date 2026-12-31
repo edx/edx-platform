@@ -524,6 +524,42 @@ class LoginTest(SiteMixin, CacheIsolationTestCase, OpenEdxEventsTestMixin):
             response, _audit_log = self._login_response(self.user_email, 'wrong_password')
         self._assert_response(response, success=False, value='Too many failed login attempts')
 
+    @patch('openedx.core.djangoapps.user_authn.views.login.StudentLoginRequested.run_filter')
+    def test_login_filter_not_run_when_rate_limited(self, mock_run_filter):
+        mock_run_filter.side_effect = lambda user: user
+        with freeze_time():
+            for i in range(5):
+                response, _audit_log = self._login_response(f'test_email{i}@example.com', 'wrong_password')
+                self._assert_response(response, success=False, value=self.LOGIN_FAILED_WARNING)
+            # The filter runs for each request that is not rate limited
+            assert mock_run_filter.call_count == 5
+
+            response, _audit_log = self._login_response(self.user_email, self.password)
+
+        assert response.status_code == 400
+        self._assert_response(response, success=False, value='Too many failed login attempts')
+        assert mock_run_filter.call_count == 5
+
+    @patch('openedx.core.djangoapps.user_authn.views.login.StudentLoginRequested.run_filter')
+    def test_third_party_login_not_rate_limited(self, mock_run_filter):
+        mock_run_filter.side_effect = lambda user: user
+        login_module = 'openedx.core.djangoapps.user_authn.views.login'
+        self.user.backend = settings.AUTHENTICATION_BACKENDS[0]
+        with freeze_time():
+            for i in range(6):
+                self._login_response(f'test_email{i}@example.com', 'wrong_password')
+            mock_run_filter.reset_mock()
+
+            with patch(f'{login_module}.third_party_auth.is_enabled', return_value=True), \
+                    patch(f'{login_module}.pipeline') as mock_pipeline, \
+                    patch(f'{login_module}._do_third_party_auth', return_value=self.user):
+                mock_pipeline.get_complete_url.return_value = '/auth/complete/google-oauth2/'
+                response = self.client.post(self.url)
+
+        assert response.status_code == 200
+        self._assert_response(response, success=True)
+        mock_run_filter.assert_called_once_with(user=self.user)
+
     @patch.dict("django.conf.settings.FEATURES", {"DISABLE_SET_JWT_COOKIES_FOR_TESTS": False})
     def test_login_refresh(self):
         def _assert_jwt_cookie_present(response):

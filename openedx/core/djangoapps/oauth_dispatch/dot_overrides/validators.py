@@ -6,14 +6,18 @@ Classes that override default django-oauth-toolkit behavior
 from datetime import datetime, timedelta
 
 from django.contrib.auth import authenticate, get_user_model
+from django.db.models import Q
 from django.db.models.signals import pre_save
 from django.dispatch import receiver
 from oauth2_provider.models import AccessToken
 from oauth2_provider.oauth2_validators import OAuth2Validator
 from oauth2_provider.scopes import get_scopes_backend
+from oauthlib.oauth2.rfc6749.errors import InvalidGrantError
+from openedx_filters.learning.filters import StudentLoginRequested
 from zoneinfo import ZoneInfo
 
 from ..models import RestrictedApplication
+from ..toggles import ENABLE_LOGIN_FILTER_FOR_PASSWORD_GRANT
 # pylint: disable=W0223
 
 
@@ -24,6 +28,20 @@ def on_access_token_presave(sender, instance, *args, **kwargs):  # pylint: disab
     """
     if RestrictedApplication.should_expire_access_token(instance.application):
         instance.expires = datetime(1970, 1, 1, tzinfo=ZoneInfo("UTC"))
+
+
+class LoginPreventedError(InvalidGrantError):
+    """
+    The login was stopped by a pipeline step. The response also contains the error code of the step.
+    """
+
+    def __init__(self, description, error_code):
+        super().__init__(description=description)
+        self.error_code = error_code
+
+    @property
+    def twotuples(self):
+        return super().twotuples + ([('error_code', self.error_code)] if self.error_code else [])
 
 
 class EdxOAuth2Validator(OAuth2Validator):
@@ -39,11 +57,27 @@ class EdxOAuth2Validator(OAuth2Validator):
         Authenticate users, but allow inactive users (with u.is_active == False)
         to authenticate.
         """
+        # Run this first, so that the password is not checked for requests that a pipeline step stops.
+        if ENABLE_LOGIN_FILTER_FOR_PASSWORD_GRANT.is_enabled():
+            self._run_login_filter(username)
+
         user = self._authenticate(username=username, password=password)
         if user is not None:
             request.user = user
             return True
         return False
+
+    def _run_login_filter(self, username):
+        """
+        Run the same filter as the login page. The user is None if the username or email is unknown.
+        """
+        user = get_user_model().objects.filter(Q(username=username) | Q(email=username)).first()
+        try:
+            # .. filter_implemented_name: StudentLoginRequested
+            # .. filter_type: org.openedx.learning.student.login.requested.v1
+            StudentLoginRequested.run_filter(user=user)
+        except StudentLoginRequested.PreventLogin as exc:
+            raise LoginPreventedError(str(exc), exc.error_code) from exc
 
     def _authenticate(self, username, password):
         """

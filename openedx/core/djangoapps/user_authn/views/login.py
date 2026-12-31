@@ -410,16 +410,20 @@ def _log_and_raise_inactive_user_auth_error(unauthenticated_user):
     )
 
 
+def _check_login_rate_limit(request):
+    """
+    Raise an error if the ratelimit decorators on login_user have marked the request as limited
+    """
+    if getattr(request, "limited", False):
+        raise AuthFailedError(_("Too many failed login attempts. Try again later."))
+
+
 def _authenticate_first_party(request, unauthenticated_user, third_party_auth_requested):
     """
-    Use Django authentication on the given request, using rate limiting if configured
-    """
-    should_be_rate_limited = getattr(request, "limited", False)
-    if should_be_rate_limited:
-        raise AuthFailedError(
-            _("Too many failed login attempts. Try again later.")
-        )  # lint-amnesty, pylint: disable=raise-missing-from
+    Use Django authentication on the given request.
 
+    Callers must call _check_login_rate_limit first.
+    """
     # If the user doesn't exist, we want to set the username to an invalid username so that authentication is guaranteed
     # to fail and we can take advantage of the ratelimited backend
     username = unauthenticated_user.username if unauthenticated_user else ""
@@ -783,6 +787,10 @@ def login_user(request, api_version="v1"):  # pylint: disable=too-many-statement
             user = _get_user_by_email_or_username(request, api_version)
 
         _check_excessive_login_attempts(user)
+
+        # Check this before the filter, so that pipeline steps do not run for rate limited requests.
+        if not is_user_third_party_authenticated:
+            _check_login_rate_limit(request)
 
         possibly_authenticated_user = user
 

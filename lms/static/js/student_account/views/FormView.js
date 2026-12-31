@@ -34,9 +34,14 @@
             submitButton: '',
             isEnterpriseEnable: false,
             showRegisterLinks: true,
+            // reCAPTCHA action name for each form type that sends a token
+            recaptchaActions: {
+                login: 'submit_login_form'
+            },
 
             initialize: function(data) {
                 this.model = data.model;
+                this.recaptchaSiteKey = data.recaptchaSiteKey;
                 this.showRegisterLinks = (
                     typeof data.showRegisterLinks !== 'undefined'
                 ) ? data.showRegisterLinks : this.showRegisterLinks;
@@ -289,7 +294,7 @@
                 if (!_.compact(this.errors).length) {
                     data = this.setExtraData(data);
                     this.model.set(data);
-                    this.model.save();
+                    this.saveModel();
                     this.clearFormErrors();
                 } else {
                     this.renderErrors(this.defaultFormErrorsTitle, this.errors);
@@ -298,6 +303,47 @@
                 }
 
                 this.postFormSubmission();
+            },
+
+            /* Saves the model, with a new reCAPTCHA token when reCAPTCHA is available.
+             * The server decides whether to accept a request without a token.
+             */
+            saveModel: function() {
+                var model = this.model,
+                    siteKey = this.recaptchaSiteKey,
+                    action = this.recaptchaActions[this.formType],
+                    $script = $('#recaptcha-script'),
+                    save = _.once(function(token) {
+                        model.set('captcha_token', token || '');
+                        model.save();
+                    }),
+                    requestToken = function() {
+                        var recaptcha = window.grecaptcha && window.grecaptcha.enterprise;
+                        if (!recaptcha) {
+                            save();
+                            return;
+                        }
+                        recaptcha.ready(function() {
+                            try {
+                                recaptcha.execute(siteKey, {action: action}).then(save, function() { save(); });
+                            } catch (e) {
+                                save();
+                            }
+                        });
+                    };
+
+                if (!siteKey || !action) {
+                    model.save();
+                    return;
+                }
+                // Never let a reCAPTCHA problem block the form
+                setTimeout(save, 5000);
+                if (!window.grecaptcha && $script.length) {
+                    // The form was submitted before the script finished loading
+                    $script.one('load', requestToken).one('error', function() { save(); });
+                } else {
+                    requestToken();
+                }
             },
 
             /* Allows extended views to add custom
