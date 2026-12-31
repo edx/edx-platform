@@ -514,6 +514,13 @@ class TestBulkWriteMixinOpen(TestBulkWriteMixin):
             assert result == self.conn.get_structure.return_value
             self.assertCacheNotCleared()
 
+    def test_read_missing_structure_is_not_written_on_close(self):
+        # A structure that isn't in the database has nothing to write when the bulk operation ends
+        self.conn.get_structure.return_value = None
+        assert self.bulk.get_structure(self.course_key, self.structure['_id']) is None
+        self.bulk._end_bulk_operation(self.course_key)
+        assert self.conn.insert_structure.call_count == 0
+
     @ddt.data(*SAMPLE_GUIDS_LIST)
     def test_read_structure_after_write_no_db(self, version_guid_name):
         # Reading a structure that's already been written shouldn't hit the db at all

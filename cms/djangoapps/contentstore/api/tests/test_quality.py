@@ -3,7 +3,10 @@ Tests for the course import API views
 """
 
 
+from bson.objectid import ObjectId
 from rest_framework import status
+
+from common.djangoapps.split_modulestore_django.models import SplitModulestoreCourseIndex
 
 from .base import BaseCourseViewTest
 
@@ -67,3 +70,9 @@ class CourseQualityViewTest(BaseCourseViewTest):
         self.client.login(username=self.student.username, password=self.password)
         resp = self.client.get(self.get_url(self.course_key))
         self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_missing_structure_not_found(self):
+        SplitModulestoreCourseIndex.objects.filter(course_id=self.course_key).update(draft_version=ObjectId())
+        self.client.login(username=self.staff.username, password=self.password)
+        resp = self.client.get(self.get_url(self.course_key), {'all': 'true'})
+        assert resp.status_code == status.HTTP_404_NOT_FOUND

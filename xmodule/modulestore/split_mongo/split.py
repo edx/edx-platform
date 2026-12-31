@@ -338,8 +338,9 @@ class SplitBulkWriteMixin(BulkOperationsMixin):
             # The structure hasn't been loaded from the db yet, so load it
             if structure is None:
                 structure = self.db_connection.get_structure(version_guid, course_key)
-                bulk_write_record.structures[version_guid] = structure
+                # Don't record a structure that is missing from the db, as the bulk operation would try to write it.
                 if structure is not None:
+                    bulk_write_record.structures[version_guid] = structure
                     bulk_write_record.structures_in_db.add(version_guid)
 
             return structure

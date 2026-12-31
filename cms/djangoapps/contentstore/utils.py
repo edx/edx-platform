@@ -97,7 +97,7 @@ from openedx.core.djangoapps.models.course_details import CourseDetails
 from openedx.core.djangoapps.site_configuration import helpers as configuration_helpers
 from openedx.core.djangoapps.site_configuration.models import SiteConfiguration
 from openedx.core.djangoapps.xblock.api import get_component_from_usage_key
-from openedx.core.lib.courses import course_image_url
+from openedx.core.lib.courses import course_image_url, get_course_by_id
 from openedx.core.lib.html_to_text import html_to_text
 from openedx.core.lib.teams_config import CONTENT_GROUPS_FOR_TEAMS, TEAM_SCHEME
 from openedx.features.content_type_gating.models import ContentTypeGatingConfig
@@ -1896,7 +1896,7 @@ def get_course_index_context(request, course_key, course_block=None):
     """
     if not course_block:
         with modulestore().bulk_operations(course_key):
-            course_block = modulestore().get_course(course_key)
+            course_block = get_course_by_id(course_key)
             return _get_course_index_context(request, course_key, course_block)
     return _get_course_index_context(request, course_key, course_block)
 

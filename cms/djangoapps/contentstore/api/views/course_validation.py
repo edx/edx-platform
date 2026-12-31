@@ -9,6 +9,7 @@ from rest_framework.response import Response
 from cms.djangoapps.contentstore.course_info_model import get_course_updates
 from cms.djangoapps.contentstore.views.certificates import CertificateManager
 from openedx.core.lib.api.view_utils import DeveloperErrorViewMixin, view_auth_classes
+from openedx.core.lib.courses import get_course_by_id
 from xmodule.course_metadata_utils import DEFAULT_GRADING_POLICY  # lint-amnesty, pylint: disable=wrong-import-order
 from xmodule.modulestore.django import modulestore  # lint-amnesty, pylint: disable=wrong-import-order
 
@@ -79,7 +80,7 @@ class CourseValidationView(DeveloperErrorViewMixin, GenericAPIView):
 
         store = modulestore()
         with store.bulk_operations(course_key):
-            course = store.get_course(course_key, depth=self._required_course_depth(request, all_requested))
+            course = get_course_by_id(course_key, depth=self._required_course_depth(request, all_requested))
 
             response = dict(
                 is_self_paced=course.self_paced,

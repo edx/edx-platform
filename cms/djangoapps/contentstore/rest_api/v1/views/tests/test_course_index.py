@@ -1,6 +1,7 @@
 """
 Unit tests for course index outline.
 """
+from bson.objectid import ObjectId
 from django.conf import settings
 from django.test import RequestFactory
 from django.urls import reverse
@@ -13,6 +14,7 @@ from cms.djangoapps.contentstore.rest_api.v1.mixins import PermissionAccessMixin
 from cms.djangoapps.contentstore.tests.utils import CourseTestCase
 from cms.djangoapps.contentstore.utils import get_lms_link_for_item, get_pages_and_resources_url
 from cms.djangoapps.contentstore.views.course import _course_outline_json
+from common.djangoapps.split_modulestore_django.models import SplitModulestoreCourseIndex
 from common.djangoapps.student.tests.factories import UserFactory
 from openedx.core.djangoapps.waffle_utils.testutils import WAFFLE_TABLES
 from xmodule.modulestore.tests.factories import BlockFactory, check_mongo_calls
@@ -155,6 +157,14 @@ class CourseIndexViewTest(CourseTestCase, PermissionAccessMixin):
             "developer_message": f"Unknown course {self.course.id}1",
             "error_code": "course_does_not_exist"
         })
+
+    def test_course_index_response_with_missing_structure(self):
+        """Check that a course whose content is missing from MongoDB is not found, and that the log names it"""
+        SplitModulestoreCourseIndex.objects.filter(course_id=self.course.id).update(draft_version=ObjectId())
+        with self.assertLogs('xmodule.modulestore.split_mongo.mongo_connection', level='WARNING') as logs:
+            response = self.client.get(self.url)
+        assert response.status_code == status.HTTP_404_NOT_FOUND
+        assert str(self.course.id) in logs.output[0]
 
     def test_number_of_calls_to_db(self):
         """

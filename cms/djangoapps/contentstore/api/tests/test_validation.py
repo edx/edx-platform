@@ -7,6 +7,7 @@ from datetime import datetime
 from django.conf import settings
 
 import ddt
+from bson.objectid import ObjectId
 from django.test.utils import override_settings
 from django.urls import reverse
 from rest_framework import status
@@ -16,6 +17,7 @@ from xmodule.modulestore.tests.factories import CourseFactory, BlockFactory
 
 from common.djangoapps.course_modes.models import CourseMode
 from common.djangoapps.course_modes.tests.factories import CourseModeFactory
+from common.djangoapps.split_modulestore_django.models import SplitModulestoreCourseIndex
 from common.djangoapps.student.tests.factories import StaffFactory
 from common.djangoapps.student.tests.factories import UserFactory
 
@@ -86,6 +88,12 @@ class CourseValidationViewTest(SharedModuleStoreTestCase, APITestCase):
         self.client.login(username=self.student.username, password=self.password)
         resp = self.client.get(self.get_url(self.course_key))
         self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_missing_structure_not_found(self):
+        SplitModulestoreCourseIndex.objects.filter(course_id=self.course_key).update(draft_version=ObjectId())
+        self.client.login(username=self.staff.username, password=self.password)
+        resp = self.client.get(self.get_url(self.course_key), {'all': 'true'})
+        assert resp.status_code == status.HTTP_404_NOT_FOUND
 
     @ddt.data(
         (False, False),
