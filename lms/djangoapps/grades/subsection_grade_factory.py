@@ -13,14 +13,11 @@ from submissions import api as submissions_api
 from common.djangoapps.student.models import anonymous_id_for_user
 from lms.djangoapps.courseware.model_data import ScoresClient
 from lms.djangoapps.grades.models import PersistentSubsectionGrade
-from lms.djangoapps.grades.scores import get_score, possibly_scored
+from lms.djangoapps.grades.scores import possibly_scored
 from openedx.core.djangoapps.signals.signals import COURSE_ASSESSMENT_GRADE_CHANGED
 from openedx.core.lib.grade_utils import is_score_higher_or_equal
 
-from xmodule import graders  # lint-amnesty, pylint: disable=wrong-import-order
-
 from .course_data import CourseData
-from .grade_utils import are_grades_frozen
 from .subsection_grade import CreateSubsectionGrade, ReadSubsectionGrade, ZeroSubsectionGrade
 
 log = getLogger(__name__)
@@ -146,68 +143,7 @@ class SubsectionGradeFactory:
         saved_subsection_grades = self._get_bulk_cached_subsection_grades()
         grade = saved_subsection_grades.get(subsection.location)
         if grade:
-            return self._read_without_removed_blocks(subsection, grade) or ReadSubsectionGrade(subsection, grade, self)
-
-    def _read_without_removed_blocks(self, subsection, grade):
-        """
-        If the given saved grade counts a block that has since been deleted
-        from the course, returns the saved grade with its totals recomputed
-        over the blocks that remain. Otherwise, returns None.
-
-        Nothing is saved here, but course grades are computed from what this
-        returns and then saved. So the saved grade is kept (None is returned)
-        wherever a regrade would not give the recomputed totals: for overridden
-        grades, frozen grades, totals that would drop, and subsections that
-        changed in any other way (a block replaced, added or moved away).
-        """
-        saved_for = grade.subtree_edited_timestamp
-        edited_on = getattr(subsection, 'subtree_edited_on', None)
-        if hasattr(grade, 'override') or not (saved_for and edited_on and saved_for < edited_on):
-            return None
-
-        # Check the full course, not the learner's view of it or this subsection alone:
-        # a block the learner lost access to, or one moved to another subsection, still
-        # exists, and the score saved for it here must be kept.
-        collected_structure = self.course_data.collected_structure
-        saved_blocks = list(grade.visible_blocks.blocks)
-        remaining_blocks = [block for block in saved_blocks if block.locator in collected_structure]
-        if len(remaining_blocks) == len(saved_blocks):
-            return None
-
-        # The subsection may have changed in other ways too: a block replaced, added or moved away.
-        # Leaving out only the deleted block would then give a wrong total: keep the saved grade.
-        scored_keys = {
-            key for key in collected_structure.post_order_traversal(start_node=subsection.location)
-            if collected_structure.get_xblock_field(key, 'has_score', False)
-        }
-        if scored_keys != {block.locator for block in remaining_blocks}:
-            return None
-
-        if are_grades_frozen(self.course_data.course_key):
-            return None
-
-        # Scores are looked up for the saved blocks only, so that the learner's own course
-        # structure is not built here: that is expensive, and gradebook reads avoid it.
-        # They use the points each block is worth now, as a regrade would.
-        csm_scores = ScoresClient.create_for_locations(
-            self.course_data.course_key, self.student.id, [block.locator for block in remaining_blocks],
-        )
-        scores = [
-            get_score(self._submissions_scores, csm_scores, None, collected_structure[block.locator])
-            for block in remaining_blocks
-        ]
-        all_total, graded_total = graders.aggregate_scores([score for score in scores if score])
-        # A learner who earned points on the deleted block must not see their grade drop.
-        if not is_score_higher_or_equal(
-            grade.earned_graded, grade.possible_graded, graded_total.earned, graded_total.possible,
-            treat_undefined_as_zero=True,
-        ):
-            return None
-
-        # The listed problem scores must use current points too, to agree with these totals.
-        read_grade = ReadSubsectionGrade(subsection, grade, self, use_current_points=True)
-        read_grade.all_total, read_grade.graded_total = all_total, graded_total
-        return read_grade
+            return ReadSubsectionGrade(subsection, grade, self)
 
     def _get_bulk_cached_subsection_grades(self):
         """
