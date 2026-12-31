@@ -13,13 +13,14 @@ from django.conf import settings
 from django.test import TestCase
 from django.test.utils import override_settings
 from django.urls import reverse
-from edx_toggles.toggles.testutils import override_waffle_switch
+from edx_toggles.toggles.testutils import override_waffle_flag, override_waffle_switch
 from opaque_keys.edx.keys import CourseKey  # lint-amnesty, pylint: disable=wrong-import-order
 from zoneinfo import ZoneInfo
 from testfixtures import LogCapture
 
 from common.djangoapps.course_modes.models import CourseMode
 from common.djangoapps.course_modes.tests.factories import CourseModeFactory
+from common.djangoapps.course_modes.toggles import COURSE_MODES_TRACK_SELECTION_OPTIONS
 from common.djangoapps.entitlements.tests.factories import CourseEntitlementFactory
 from common.djangoapps.student.tests.factories import AnonymousUserFactory, CourseEnrollmentFactory, UserFactory
 from common.djangoapps.util.date_utils import strftime_localized
@@ -976,6 +977,33 @@ class TestProgramDataExtender(ModuleStoreTestCase):
             data,
             is_enrolled=is_enrolled,
             upgrade_url=expected_upgrade_url if is_upgrade_required else None
+        )
+
+    @ddt.data(True, False)
+    @override_waffle_flag(COURSE_MODES_TRACK_SELECTION_OPTIONS, active=True)
+    @mock.patch(UTILS_MODULE + '.CourseMode.mode_for_course')
+    def test_upgrade_url_with_track_selection(self, is_enrollment_open, mock_get_mode):
+        """
+        Verify that the upgrade link is track selection while enrollment is open, and the checkout page after that.
+        """
+        self.course.enrollment_end = datetime.datetime.now(ZoneInfo("UTC")) + datetime.timedelta(
+            days=1 if is_enrollment_open else -1
+        )
+        self.course = self.update_course(self.course, self.user.id)
+        update_commerce_config(enabled=True, checkout_page=self.checkout_path)
+        mock_get_mode.return_value = mock.Mock(sku=self.sku)
+        CourseEnrollmentFactory(user=self.user, course_id=self.course.id, mode=MODES.audit)
+
+        data = ProgramDataExtender(self.program, self.user).extend()
+
+        if is_enrollment_open:
+            upgrade_url = (
+                f'{settings.LEARNING_MICROFRONTEND_URL}/course/{self.course.id}/track-selection?intent=upgrade'
+            )
+        else:
+            upgrade_url = f'{ECOMMERCE_URL_ROOT}{self.checkout_path}?sku={self.sku}'
+        self._assert_supplemented(
+            data, is_enrolled=True, is_enrollment_open=is_enrollment_open, upgrade_url=upgrade_url
         )
 
     @ddt.data(MODES.audit, MODES.verified)
