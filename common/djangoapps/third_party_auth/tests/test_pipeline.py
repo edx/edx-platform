@@ -5,6 +5,11 @@ import json
 from unittest import mock
 
 import ddt
+import pytest
+from django.conf import settings
+from django.contrib.sessions.middleware import SessionMiddleware
+from django.test import RequestFactory
+from rest_framework.request import Request
 
 from common.djangoapps.third_party_auth import pipeline
 from common.djangoapps.third_party_auth.tests import testutil
@@ -138,3 +143,113 @@ class PipelineOverridesTest(SamlIntegrationTestUtilities, IntegrationTestMixin, 
         __, strategy = self.get_request_and_strategy()
         final_username = pipeline.get_username(strategy, details, self.provider.backend_class())
         assert final_username['username'] == 'invalid'
+
+
+@skip_unless_thirdpartyauth()
+class AssociateByEmailIfLoginApiTest(testutil.TestCase):
+    """
+    associate_by_email_if_login_api is a no-op kept in the default pipeline as a placeholder.
+    """
+
+    def test_is_a_no_op(self):
+        assert pipeline.associate_by_email_if_login_api(
+            pipeline.AUTH_ENTRY_LOGIN_API, backend=None, details={'email': 'someone@example.com'}, user=None,
+        ) is None
+
+    def test_placeholder_keeps_its_place_in_the_default_pipeline(self):
+        """
+        python-social-auth resumes a paused login by step index, so removing this step
+        would make logins paused across an upgrade resume at the wrong step.  Remove it
+        only through a deprecation, together with this test.
+        """
+        steps = list(settings.SOCIAL_AUTH_PIPELINE)
+        assert steps.index('common.djangoapps.third_party_auth.pipeline.associate_by_email_if_login_api') == (
+            steps.index('social_core.pipeline.social_auth.social_user') + 1
+        )
+
+
+@ddt.ddt
+class SetApiAuthEntryTest(testutil.TestCase):
+    """
+    set_api_auth_entry marks an API flow on the current request only, never in the session.
+    """
+
+    def _request(self):
+        request = RequestFactory().post('/')
+        SessionMiddleware(get_response=lambda request: None).process_request(request)
+        return request
+
+    @ddt.data(pipeline.AUTH_ENTRY_LOGIN_API, pipeline.AUTH_ENTRY_REGISTER_API)
+    def test_marks_the_request_not_the_session(self, auth_entry):
+        request = self._request()
+        pipeline.set_api_auth_entry(request, auth_entry)
+        assert pipeline._api_auth_entry_set_by_server(request) == auth_entry  # pylint: disable=protected-access
+        assert not dict(request.session)
+
+    def test_drf_request_marks_the_django_request(self):
+        """
+        A DRF Request keeps attribute writes on itself; the social-auth strategy
+        reads the Django request behind it, so the marker must land there.
+        """
+        django_request = self._request()
+        pipeline.set_api_auth_entry(Request(django_request), pipeline.AUTH_ENTRY_LOGIN_API)
+        assert pipeline._api_auth_entry_set_by_server(django_request) == (  # pylint: disable=protected-access
+            pipeline.AUTH_ENTRY_LOGIN_API
+        )
+
+    def test_does_not_carry_over_to_another_request(self):
+        pipeline.set_api_auth_entry(self._request(), pipeline.AUTH_ENTRY_LOGIN_API)
+        assert pipeline._api_auth_entry_set_by_server(self._request()) is None  # pylint: disable=protected-access
+
+    @ddt.data(pipeline.AUTH_ENTRY_LOGIN, pipeline.AUTH_ENTRY_REGISTER, 'not-valid')
+    def test_refuses_a_browser_entry(self, auth_entry):
+        with pytest.raises(ValueError, match='is not an API auth_entry'):
+            pipeline.set_api_auth_entry(self._request(), auth_entry)
+
+
+@ddt.ddt
+class ResumedStepsRefuseApiEntryTest(testutil.TestCase):
+    """
+    A paused pipeline resumes from its saved kwargs without running parse_query_params,
+    so the steps it can resume at refuse an API auth_entry the server did not set for
+    the current request.
+    """
+
+    def _strategy(self, server_set_api_entry=None):
+        """ A strategy whose request carries ``server_set_api_entry`` as set by the server, if given. """
+        request = RequestFactory().get('/')
+        SessionMiddleware(get_response=lambda request: None).process_request(request)
+        if server_set_api_entry:
+            pipeline.set_api_auth_entry(request, server_set_api_entry)
+        return mock.Mock(request=request)
+
+    def _run_step(self, step, strategy, auth_entry):
+        """ Call the pipeline step without its @partial wrapper. """
+        user = mock.Mock(is_authenticated=True, is_active=True)
+        user.has_usable_password.return_value = True
+        return step.__wrapped__(
+            strategy=strategy, auth_entry=auth_entry, backend=mock.Mock(), user=user,
+            social=mock.Mock(), current_partial=None,
+        )
+
+    @ddt.data(
+        *[(step, auth_entry)
+          for step in ('ensure_user_information', 'set_logged_in_cookies')
+          for auth_entry in (pipeline.AUTH_ENTRY_LOGIN_API, pipeline.AUTH_ENTRY_REGISTER_API)]
+    )
+    @ddt.unpack
+    def test_refuses_api_entry_not_set_by_server(self, step, auth_entry):
+        with pytest.raises(pipeline.AuthEntryError):
+            self._run_step(getattr(pipeline, step), self._strategy(), auth_entry)
+
+    @ddt.data('ensure_user_information', 'set_logged_in_cookies')
+    def test_refuses_api_entry_other_than_the_one_set_by_server(self, step):
+        strategy = self._strategy(server_set_api_entry=pipeline.AUTH_ENTRY_REGISTER_API)
+        with pytest.raises(pipeline.AuthEntryError):
+            self._run_step(getattr(pipeline, step), strategy, pipeline.AUTH_ENTRY_LOGIN_API)
+
+    @ddt.data(pipeline.AUTH_ENTRY_LOGIN_API, pipeline.AUTH_ENTRY_REGISTER_API)
+    def test_accepts_api_entry_set_by_server(self, auth_entry):
+        strategy = self._strategy(server_set_api_entry=auth_entry)
+        for step in (pipeline.ensure_user_information, pipeline.set_logged_in_cookies):
+            assert self._run_step(step, strategy, auth_entry) is None
