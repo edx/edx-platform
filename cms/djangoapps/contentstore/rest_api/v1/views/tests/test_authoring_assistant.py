@@ -8,6 +8,7 @@ from uuid import uuid4
 
 import ddt
 import requests
+from ccx_keys.locator import CCXLocator
 from django.test import override_settings
 from django.urls import reverse
 from edx_toggles.toggles.testutils import override_waffle_flag
@@ -211,6 +212,18 @@ class AuthoringAssistantChatViewTest(CourseTestCase):
         role(self.course.id).add_users(user)
 
         self.assert_access(client, has_access)
+
+    def test_ccx_coach_without_a_course(self):
+        client, user = self.create_non_staff_authed_user_client()
+        # A coach is staff of the CCX, but nobody has access to a CCX in Studio.
+        CourseStaffRole(CCXLocator.from_course_locator(self.course.id, '1')).add_users(user)
+
+        self.assert_access(client, False)
+
+        # The CCX does not take away the access that another course gives.
+        CourseStaffRole(self.course.id).add_users(user)
+
+        self.assert_access(client, True)
 
     @ddt.data(
         library_api.AccessLevel.ADMIN_LEVEL,
