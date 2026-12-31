@@ -16,9 +16,11 @@ from oauth2_provider import urls as dot_urls
 from oauth2_provider.models import Application
 
 from common.djangoapps.student.tests.factories import UserFactory
-from openedx.core.djangoapps.oauth_dispatch import restricted_oauth2_provider_urls as restricted_urls
 from openedx.core.djangoapps.oauth_dispatch.tests.factories import AccessTokenFactory, ApplicationFactory
 from openedx.core.djangolib.testing.utils import skip_unless_lms
+
+if settings.ROOT_URLCONF == 'lms.urls':
+    from openedx.core.djangoapps.oauth_dispatch import restricted_oauth2_provider_urls as restricted_urls
 
 MANAGEMENT_UI_URLCONF = "openedx.core.djangoapps.oauth_dispatch.tests.management_ui_urls"
 TEST_PASSWORD = "test_password_123"
