@@ -27,11 +27,18 @@ The ``oauth2_provider`` application namespace is preserved so existing
 ``authorized-token-list`` and ``authorized-token-delete``) do not reverse
 unless the management UI is enabled, so ``Application.get_absolute_url``
 raises ``NoReverseMatch`` by default.
+
+The ``token`` endpoint is served by Open edX's ``AccessTokenView``, as at
+``/oauth2/access_token``, so that the per-IP rate limit can't be avoided by using
+this route instead.
 """
 from django.conf import settings
 from django.contrib.admin.views.decorators import staff_member_required
 from django.urls import URLPattern
+from django.views.decorators.csrf import csrf_exempt
 from oauth2_provider import urls as dot_urls
+
+from openedx.core.djangoapps.oauth_dispatch.views import AccessTokenView
 
 app_name = "oauth2_provider"
 
@@ -49,11 +56,22 @@ def _staff_only(patterns):
     ]
 
 
+def _rate_limit_token_view(patterns):
+    """
+    Return a copy of ``patterns`` with the ``token`` view replaced by ``AccessTokenView``.
+    """
+    return [
+        URLPattern(pattern.pattern, csrf_exempt(AccessTokenView.as_view()), pattern.default_args, pattern.name)
+        if pattern.name == "token" else pattern
+        for pattern in patterns
+    ]
+
+
 def _build_urlpatterns():
     """
     Build the ``/_o/`` urlpatterns, honoring the management-UI feature flag.
     """
-    patterns = dot_urls.base_urlpatterns + dot_urls.oidc_urlpatterns
+    patterns = _rate_limit_token_view(dot_urls.base_urlpatterns) + dot_urls.oidc_urlpatterns
     if getattr(settings, "ENABLE_OAUTH2_PROVIDER_MANAGEMENT_UI", False):
         patterns = patterns + _staff_only(dot_urls.management_urlpatterns)
     return patterns
