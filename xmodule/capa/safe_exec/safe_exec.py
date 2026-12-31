@@ -3,6 +3,7 @@ import copy
 import hashlib
 import logging
 import re
+import time
 from functools import lru_cache
 from typing import assert_type
 
@@ -13,11 +14,38 @@ from django.conf import settings
 from django.dispatch import receiver
 from django.test.signals import setting_changed
 from edx_django_utils.monitoring import function_trace, record_exception, set_custom_attribute
+from requests.exceptions import ReadTimeout
+from waffle import sample_is_active  # pylint: disable=invalid-django-waffle-import
 
 from . import lazymod
-from .remote_exec import get_remote_exec, is_codejail_in_darklaunch, is_codejail_rest_service_enabled
+from .exceptions import CodejailServiceUnavailable
+from .remote_exec import (
+    get_remote_exec,
+    is_codejail_in_darklaunch,
+    is_codejail_in_remote_darklaunch,
+    is_codejail_rest_service_enabled,
+    send_safe_exec_request_v0
+)
 
 log = logging.getLogger(__name__)
+
+# Waffle sample with the percentage of codejail service calls to compare with the darklaunch service.
+# It can be edited in Django admin, without a restart. Nothing is compared while it doesn't exist.
+REMOTE_DARKLAUNCH_SAMPLE = 'codejail.remote_darklaunch'
+
+# How long this process stops calling the darklaunch codejail service once it looks down.
+# One request can make many codejail calls, so without this each of them would wait for the timeout in turn.
+REMOTE_DARKLAUNCH_PAUSE_SECONDS = 60
+
+# Read timeouts in a row that make the darklaunch service look down. A single one is more likely to be a slow
+# script on a healthy service, and those scripts are worth comparing.
+REMOTE_DARKLAUNCH_MAX_READ_TIMEOUTS = 3
+
+# time.monotonic() value before which this process skips the remote darklaunch.
+_remote_darklaunch_paused_until = float('-inf')
+
+# Read timeouts in this process since the darklaunch service last responded or was last paused.
+_remote_darklaunch_read_timeouts = 0
 
 
 # Establish the Python environment for Capa.
@@ -181,8 +209,17 @@ def safe_exec(
             "extra_files": extra_files,
         }
 
+        # Decide before the primary call, which updates globals_dict in place.
+        compare = _should_run_remote_darklaunch()
+        if compare:
+            # The request only ever sends the JSON-safe values, so this is a full, independent copy of the input.
+            darklaunch_data = {**data, "globals_dict": json_safe(globals_dict)}
+
         with function_trace('safe_exec.remote_exec'):
             emsg, exception = get_remote_exec(data)
+
+        if compare:
+            _run_remote_darklaunch(darklaunch_data, globals_dict, emsg)
 
     else:
 
@@ -225,27 +262,7 @@ def safe_exec(
         # Run the code in both the remote codejail service as well as the local codejail
         # when in darklaunch mode.
         if is_codejail_in_darklaunch():
-            # Start adding attributes only once we're in a darklaunch
-            # comparison, even though these particular ones aren't specific to
-            # darklaunch. There can be multiple codejail calls per trace, and
-            # these attrs will overwrite previous values in the same trace. When
-            # that happens, we need to ensure we overwrite *all* of them,
-            # otherwise we could end up with inconsistent combinations of values.
-
-            # .. custom_attribute_name: codejail.slug
-            # .. custom_attribute_description: Value of the slug parameter. This
-            #   might be a problem ID, if present.
-            set_custom_attribute('codejail.slug', slug)
-            # .. custom_attribute_name: codejail.limit_overrides_context
-            # .. custom_attribute_description: Value of the limit_overrides_context
-            #   parameter to this code execution. Generally this will be the
-            #   course name, if present at all.
-            set_custom_attribute('codejail.limit_overrides_context', limit_overrides_context)
-            # .. custom_attribute_name: codejail.extra_files_count
-            # .. custom_attribute_description: Number of extra_files included
-            #   in request. This should be 0 or 1, the latter indicating a
-            #   python_lib.zip was present.
-            set_custom_attribute('codejail.extra_files_count', len(extra_files) if extra_files else 0)
+            _set_darklaunch_context_attributes(slug, limit_overrides_context, extra_files)
 
             try:
                 data = {
@@ -289,6 +306,113 @@ def safe_exec(
     # If an exception happened, raise it now.
     if exception:
         raise exception
+
+
+def _set_darklaunch_context_attributes(slug, limit_overrides_context, extra_files):
+    """
+    Add trace attributes describing the execution being compared.
+
+    Only call once we're in a darklaunch comparison. There can be multiple codejail calls per trace, and
+    these attrs will overwrite previous values in the same trace. When that happens, we need to ensure we
+    overwrite *all* of them, otherwise we could end up with inconsistent combinations of values.
+    """
+    # .. custom_attribute_name: codejail.slug
+    # .. custom_attribute_description: Value of the slug parameter. This
+    #   might be a problem ID, if present.
+    set_custom_attribute('codejail.slug', slug)
+    # .. custom_attribute_name: codejail.limit_overrides_context
+    # .. custom_attribute_description: Value of the limit_overrides_context
+    #   parameter to this code execution. Generally this will be the
+    #   course name, if present at all.
+    set_custom_attribute('codejail.limit_overrides_context', limit_overrides_context)
+    # .. custom_attribute_name: codejail.extra_files_count
+    # .. custom_attribute_description: Number of extra_files included
+    #   in request. This should be 0 or 1, the latter indicating a
+    #   python_lib.zip was present.
+    set_custom_attribute('codejail.extra_files_count', len(extra_files) if extra_files else 0)
+
+
+def _should_run_remote_darklaunch():
+    """
+    Decide whether to compare this execution with the darklaunch codejail service.
+
+    This runs before the primary call, so a failed sample lookup must not raise: it only skips the comparison.
+    """
+    try:
+        return (
+            is_codejail_in_remote_darklaunch()
+            and time.monotonic() >= _remote_darklaunch_paused_until
+            and sample_is_active(REMOTE_DARKLAUNCH_SAMPLE)
+        )
+    except Exception as e:  # pylint: disable=broad-except
+        # This can happen on every codejail call, so keep it short and out of the error logs.
+        log.warning("Skipping codejail darklaunch because its settings could not be read: %r", e)
+        return False
+
+
+def _update_remote_darklaunch_pause(exception):
+    """
+    Pause the remote darklaunch in this process if the service looks down.
+
+    `exception` is what the latest call to the darklaunch service raised, or None. Failing to reach the
+    service pauses right away. A read timeout pauses only after REMOTE_DARKLAUNCH_MAX_READ_TIMEOUTS in a row.
+    """
+    global _remote_darklaunch_paused_until, _remote_darklaunch_read_timeouts  # pylint: disable=global-statement
+
+    if not isinstance(exception, CodejailServiceUnavailable):
+        _remote_darklaunch_read_timeouts = 0
+        return
+
+    if isinstance(exception.__cause__, ReadTimeout):
+        _remote_darklaunch_read_timeouts += 1
+        if _remote_darklaunch_read_timeouts < REMOTE_DARKLAUNCH_MAX_READ_TIMEOUTS:
+            return
+
+    _remote_darklaunch_read_timeouts = 0
+    _remote_darklaunch_paused_until = time.monotonic() + REMOTE_DARKLAUNCH_PAUSE_SECONDS
+
+
+def _run_remote_darklaunch(data, primary_globals, primary_emsg):
+    """
+    Run the same code on the darklaunch codejail service and report any differences.
+
+    The primary result is what the caller gets. Nothing raised here may reach it.
+    In the telemetry, "local" is the primary service and "remote" is the darklaunch service.
+
+    `data` is the request for the darklaunch service, with its own copy of the input globals.
+    """
+    try:
+        slug, course = data["slug"], data["limit_overrides_context"]
+        _set_darklaunch_context_attributes(slug, course, data["extra_files"])
+        darklaunch_globals = data["globals_dict"]
+
+        try:
+            with function_trace('safe_exec.remote_exec_darklaunch'):
+                darklaunch_emsg, _ = send_safe_exec_request_v0(
+                    data,
+                    host=settings.CODE_JAIL_DARKLAUNCH_REST_SERVICE_HOST,
+                    read_timeout=settings.CODE_JAIL_DARKLAUNCH_REST_SERVICE_READ_TIMEOUT,
+                )
+            darklaunch_exception = None
+        except Exception as e:  # pylint: disable=broad-except
+            darklaunch_emsg = None
+            darklaunch_exception = e
+
+        _update_remote_darklaunch_pause(darklaunch_exception)
+
+        # Report only the globals that differ. The rest can include the learner's answer and the whole script.
+        primary_globals = json_safe(primary_globals)
+        same = {k for k, v in primary_globals.items() if k in darklaunch_globals and darklaunch_globals[k] == v}
+        report_darklaunch_results(
+            limit_overrides_context=course, slug=slug,
+            globals_local={k: v for k, v in primary_globals.items() if k not in same},
+            emsg_local=primary_emsg, unexpected_exc_local=None,
+            globals_remote={k: v for k, v in darklaunch_globals.items() if k not in same},
+            emsg_remote=darklaunch_emsg, unexpected_exc_remote=darklaunch_exception,
+        )
+    except Exception:  # pylint: disable=broad-except
+        log.exception("Error occurred while trying to run codejail darklaunch.")
+        record_exception()
 
 
 def _compile_normalizers(normalizer_setting):

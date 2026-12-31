@@ -16,14 +16,23 @@ from codejail.django_integration import ConfigureCodeJailMiddleware
 from codejail.safe_exec import SafeExecException
 from django.conf import settings
 from django.core.exceptions import MiddlewareNotUsed
-from django.test import override_settings
+from django.test import TestCase, override_settings
+from requests.exceptions import ConnectTimeout, ReadTimeout
 from six import unichr
 from six.moves import range
+from waffle.testutils import override_sample
 
 from openedx.core.djangolib.testing.utils import skip_unless_lms
 from xmodule.capa.safe_exec import safe_exec, update_hash
+from xmodule.capa.safe_exec.exceptions import CodejailServiceUnavailable
 from xmodule.capa.safe_exec.remote_exec import is_codejail_in_darklaunch, is_codejail_rest_service_enabled
-from xmodule.capa.safe_exec.safe_exec import emsg_normalizers, normalize_error_message
+from xmodule.capa.safe_exec.safe_exec import (
+    REMOTE_DARKLAUNCH_MAX_READ_TIMEOUTS,
+    REMOTE_DARKLAUNCH_PAUSE_SECONDS,
+    REMOTE_DARKLAUNCH_SAMPLE,
+    emsg_normalizers,
+    normalize_error_message
+)
 from xmodule.capa.tests.test_util import use_unsafe_codejail
 
 
@@ -724,3 +733,176 @@ class TestRealProblems(unittest.TestCase):  # lint-amnesty, pylint: disable=miss
         g = {}
         safe_exec(code, g)
         assert 'aVAP' in g
+
+
+@override_settings(
+    ENABLE_CODEJAIL_REST_SERVICE=True,
+    CODE_JAIL_DARKLAUNCH_REST_SERVICE_HOST='http://darklaunch',
+    CODE_JAIL_DARKLAUNCH_REST_SERVICE_READ_TIMEOUT=1,
+)
+@override_sample(REMOTE_DARKLAUNCH_SAMPLE, active=True)
+@patch('xmodule.capa.safe_exec.safe_exec.send_safe_exec_request_v0')
+@patch('xmodule.capa.safe_exec.safe_exec.get_remote_exec')
+class TestCodeJailRemoteDarkLaunch(TestCase):
+    """
+    Test comparing the primary codejail service with a second one.
+    """
+
+    def setUp(self):
+        super().setUp()
+        # Don't let a pause started by one test affect the others.
+        for name, value in (
+            ('_remote_darklaunch_paused_until', float('-inf')),
+            ('_remote_darklaunch_read_timeouts', 0),
+        ):
+            state = patch(f'xmodule.capa.safe_exec.safe_exec.{name}', value)
+            state.start()
+            self.addCleanup(state.stop)
+
+    @staticmethod
+    def unavailable(cause):
+        """
+        Make the exception that send_safe_exec_request_v0 raises for a failed request.
+        """
+        exception = CodejailServiceUnavailable('unavailable')
+        exception.__cause__ = cause
+        return exception
+
+    @staticmethod
+    def respond(value):
+        """
+        Make a fake service call that sets `out` and records the input it was given.
+        """
+        def fake(data, **kwargs):
+            fake.seen = copy.deepcopy(data['globals_dict'])
+            fake.extra_files = data.pop('extra_files')
+            data['globals_dict']['out'] = value
+            return (None, None)
+        return fake
+
+    def run_code(self, globals_dict):
+        """
+        Run safe_exec and return the mocked logger.
+        """
+        with patch('xmodule.capa.safe_exec.safe_exec.log') as mock_log:
+            safe_exec('out = 1', globals_dict, extra_files=[('python_lib.zip', b'zip')], slug='hw1')
+        return mock_log
+
+    def test_returns_primary_result_and_logs_mismatch(self, mock_primary, mock_second):
+        mock_primary.side_effect = primary = self.respond('old')
+        mock_second.side_effect = second = self.respond('new')
+
+        globals_dict = {'in': (1, 2)}
+        mock_log = self.run_code(globals_dict)
+
+        assert globals_dict['out'] == 'old'
+        assert second.seen == {'in': [1, 2]}
+        assert second.extra_files == primary.extra_files == [('python_lib.zip', b'zip')]
+        assert mock_second.call_args.kwargs == {'host': 'http://darklaunch', 'read_timeout': 1}
+        assert 'darklaunch had mismatch' in mock_log.info.call_args.args[0]
+
+    def test_no_log_when_results_match(self, mock_primary, mock_second):
+        mock_primary.side_effect = self.respond('same')
+        mock_second.side_effect = self.respond('same')
+
+        mock_log = self.run_code({'in': (1, 2)})
+
+        mock_log.info.assert_not_called()
+        mock_log.exception.assert_not_called()
+
+    def test_second_service_failure_is_not_raised(self, mock_primary, mock_second):
+        mock_primary.side_effect = self.respond('old')
+        mock_second.side_effect = RuntimeError('down')
+
+        globals_dict = {}
+        mock_log = self.run_code(globals_dict)
+
+        assert globals_dict['out'] == 'old'
+        assert 'darklaunch had unexpected exception' in mock_log.info.call_args.args[0]
+
+    def test_pauses_when_service_cannot_be_reached(self, mock_primary, mock_second):
+        mock_primary.return_value = (None, None)
+        mock_second.side_effect = self.unavailable(ConnectTimeout())
+
+        with patch('xmodule.capa.safe_exec.safe_exec.time.monotonic') as mock_monotonic:
+            mock_monotonic.return_value = 1000
+            safe_exec('a = 1', {})
+            safe_exec('a = 1', {})
+            assert mock_second.call_count == 1
+
+            mock_monotonic.return_value = 1000 + REMOTE_DARKLAUNCH_PAUSE_SECONDS
+            safe_exec('a = 1', {})
+            assert mock_second.call_count == 2
+
+        assert mock_primary.call_count == 3
+
+    def test_pauses_after_read_timeouts_in_a_row(self, mock_primary, mock_second):
+        mock_primary.return_value = (None, None)
+        mock_second.side_effect = self.unavailable(ReadTimeout())
+
+        for _ in range(REMOTE_DARKLAUNCH_MAX_READ_TIMEOUTS + 2):
+            safe_exec('a = 1', {})
+
+        assert mock_second.call_count == REMOTE_DARKLAUNCH_MAX_READ_TIMEOUTS
+
+    def test_slow_scripts_do_not_pause_a_healthy_service(self, mock_primary, mock_second):
+        mock_primary.return_value = (None, None)
+        timeouts = [self.unavailable(ReadTimeout())] * (REMOTE_DARKLAUNCH_MAX_READ_TIMEOUTS - 1)
+        mock_second.side_effect = [*timeouts, (None, None), *timeouts, (None, None)]
+
+        for _ in range(2 * REMOTE_DARKLAUNCH_MAX_READ_TIMEOUTS):
+            safe_exec('a = 1', {})
+
+        assert mock_second.call_count == 2 * REMOTE_DARKLAUNCH_MAX_READ_TIMEOUTS
+
+    def test_failed_sample_lookup_does_not_break_primary(self, mock_primary, mock_second):
+        mock_primary.side_effect = self.respond('old')
+
+        globals_dict = {}
+        with patch('xmodule.capa.safe_exec.safe_exec.sample_is_active', side_effect=RuntimeError('no database')):
+            mock_log = self.run_code(globals_dict)
+
+        assert globals_dict['out'] == 'old'
+        mock_log.warning.assert_called_once()
+        mock_second.assert_not_called()
+
+    def test_logs_only_globals_that_differ(self, mock_primary, mock_second):
+        def primary(data):
+            data['globals_dict'].update({'out': 'old', 'only_primary': 1})
+            return (None, None)
+
+        mock_primary.side_effect = primary
+        mock_second.side_effect = self.respond('new')
+
+        message = self.run_code({'ans': 'learner answer'}).info.call_args.args[0]
+
+        assert "Local: globals={'out': 'old', 'only_primary': 1}, emsg=None" in message
+        assert "Remote: globals={'out': 'new'}, emsg=None" in message
+        assert 'learner answer' not in message
+
+    def test_primary_error_is_raised_after_comparing(self, mock_primary, mock_second):
+        mock_primary.return_value = ('boom', SafeExecException('boom'))
+        mock_second.return_value = ('boom', SafeExecException('boom'))
+
+        with pytest.raises(SafeExecException):
+            safe_exec('raise ValueError()', {}, slug='hw1')
+
+        assert mock_second.called
+
+    def test_off_when_sample_is_zero(self, mock_primary, mock_second):
+        mock_primary.return_value = (None, None)
+        with override_sample(REMOTE_DARKLAUNCH_SAMPLE, active=False):
+            safe_exec('a = 1', {})
+        mock_second.assert_not_called()
+
+    def test_off_when_sample_does_not_exist(self, mock_primary, mock_second):
+        mock_primary.return_value = (None, None)
+        with patch('xmodule.capa.safe_exec.safe_exec.REMOTE_DARKLAUNCH_SAMPLE', 'codejail.missing'):
+            safe_exec('a = 1', {})
+        mock_second.assert_not_called()
+
+    @override_settings(CODE_JAIL_DARKLAUNCH_REST_SERVICE_HOST=None)
+    def test_off_without_a_second_host(self, mock_primary, mock_second):
+        mock_primary.return_value = (None, None)
+        safe_exec('a = 1', {})
+        mock_second.assert_not_called()

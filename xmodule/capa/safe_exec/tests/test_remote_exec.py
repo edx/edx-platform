@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from django.test import override_settings
 
-from xmodule.capa.safe_exec.remote_exec import get_remote_exec
+from xmodule.capa.safe_exec.remote_exec import get_remote_exec, send_safe_exec_request_v0
 
 
 class TestRemoteExec(TestCase):
@@ -30,3 +30,17 @@ class TestRemoteExec(TestCase):
         data_arg = mock_post.call_args_list[0][1]['data']
         payload = json.loads(data_arg['payload'])
         assert payload['globals_dict'] == {'some_data': 'bytes'}
+
+    @override_settings(CODE_JAIL_REST_SERVICE_HOST='http://primary')
+    @patch('requests.post')
+    def test_host_and_timeout_overrides(self, mock_post):
+        mock_post.return_value.json.return_value = {'globals_dict': {}}
+
+        send_safe_exec_request_v0(
+            {'code': '', 'globals_dict': {}, 'extra_files': None},
+            host='http://second',
+            read_timeout=1,
+        )
+
+        assert mock_post.call_args.args[0] == 'http://second/api/v0/code-exec'
+        assert mock_post.call_args.kwargs['timeout'][1] == 1
