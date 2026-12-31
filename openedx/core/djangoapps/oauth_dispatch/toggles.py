@@ -3,7 +3,7 @@ Toggles for Oauth Dispatch.
 """
 
 
-from edx_toggles.toggles import WaffleSwitch
+from edx_toggles.toggles import WaffleFlag, WaffleSwitch
 
 OAUTH_DISPATCH_WAFFLE_SWITCH_NAMESPACE = 'oauth_dispatch'
 
@@ -20,5 +20,20 @@ OAUTH_DISPATCH_WAFFLE_SWITCH_NAMESPACE = 'oauth_dispatch'
 # .. toggle_target_removal_date: 2022-12-30
 DISABLE_JWT_FOR_MOBILE = WaffleSwitch(
     f'{OAUTH_DISPATCH_WAFFLE_SWITCH_NAMESPACE}.disable_jwt_for_mobile',
+    __name__
+)
+
+# .. toggle_name: oauth_dispatch.enable_login_filter_for_password_grant
+# .. toggle_implementation: WaffleFlag
+# .. toggle_default: False
+# .. toggle_description: Run the StudentLoginRequested filter for OAuth password grant requests, as the login
+#   page does. This applies the configured login pipeline steps, such as reCAPTCHA, to mobile logins.
+# .. toggle_use_cases: opt_in
+# .. toggle_creation_date: 2026-12-31
+# .. toggle_target_removal_date: None
+# .. toggle_warning: Applies to all clients that use the password grant. Enable only after they send the data that
+#   the configured pipeline steps need, such as captcha_token.
+ENABLE_LOGIN_FILTER_FOR_PASSWORD_GRANT = WaffleFlag(
+    f'{OAUTH_DISPATCH_WAFFLE_SWITCH_NAMESPACE}.enable_login_filter_for_password_grant',
     __name__
 )
