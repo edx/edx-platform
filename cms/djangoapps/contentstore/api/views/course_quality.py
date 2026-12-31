@@ -10,6 +10,7 @@ from scipy import stats
 
 from openedx.core.lib.api.view_utils import DeveloperErrorViewMixin, view_auth_classes
 from openedx.core.lib.cache_utils import request_cached
+from openedx.core.lib.courses import get_course_by_id
 from openedx.core.lib.graph_traversals import traverse_pre_order
 from xmodule.modulestore.django import modulestore  # lint-amnesty, pylint: disable=wrong-import-order
 
@@ -104,7 +105,7 @@ class CourseQualityView(DeveloperErrorViewMixin, GenericAPIView):
 
         store = modulestore()
         with store.bulk_operations(course_key):
-            course = store.get_course(course_key, depth=self._required_course_depth(request, all_requested))
+            course = get_course_by_id(course_key, depth=self._required_course_depth(request, all_requested))
             # Added for EDUCATOR-3660
             course_key_harvard = str(course_key) == 'course-v1:HarvardX+SW12.1x+2016'
 

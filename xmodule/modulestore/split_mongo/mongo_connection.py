@@ -352,8 +352,9 @@ class MongoPersistenceBackend:
                     doc = self.structures.find_one({'_id': key})
                     if doc is None:
                         log.warning(
-                            "doc was None when attempting to retrieve structure for item with key %s",
-                            str(key)
+                            "doc was None when attempting to retrieve structure for item with key %s in %s",
+                            str(key),
+                            course_context,
                         )
                         return None
                     tagger_find_one.measure("blocks", len(doc['blocks']))
