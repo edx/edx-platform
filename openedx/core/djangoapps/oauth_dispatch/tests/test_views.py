@@ -10,11 +10,12 @@ from unittest.mock import call, patch
 import ddt
 import httpretty
 from django.conf import settings
-from django.test import RequestFactory, TestCase
+from django.test import RequestFactory, TestCase, override_settings
 from django.urls import reverse
 from edx_toggles.toggles.testutils import override_waffle_switch
 from oauth2_provider import models as dot_models
 
+from common.djangoapps.student.models import LoginFailures
 from common.djangoapps.student.tests.factories import UserFactory
 from common.djangoapps.third_party_auth.tests.utils import ThirdPartyOAuthTestMixin, ThirdPartyOAuthTestMixinGoogle
 from openedx.core.djangoapps.oauth_dispatch.toggles import DISABLE_JWT_FOR_MOBILE
@@ -32,10 +33,8 @@ from . import mixins
 OAUTH_PROVIDER_ENABLED = settings.FEATURES.get('ENABLE_OAUTH2_PROVIDER')
 
 if OAUTH_PROVIDER_ENABLED:
+    from .. import adapters, models, views
     from .constants import DUMMY_REDIRECT_URL
-    from .. import adapters
-    from .. import models
-    from .. import views
 
 
 class AccessTokenLoginMixin:
@@ -388,6 +387,158 @@ class TestAccessTokenView(AccessTokenLoginMixin, mixins.AccessTokenMixin, _Dispa
         """
         mock_is_request_from_mobile_app.return_value = True
         self._test_jwt_access_token('dot_app', token_type='jwt', grant_type='password', asymmetric_jwt=True)
+
+
+@override_settings(MAX_FAILED_LOGIN_ATTEMPTS_ALLOWED=3, RATELIMIT_ENABLE=False)
+@patch.dict(settings.FEATURES, {'ENABLE_MAX_FAILED_LOGIN_ATTEMPTS': True})
+class TestAccessTokenViewLockout(_DispatchingViewTestCase):  # pylint: disable=abstract-method
+    """
+    Test account lockout on the access token endpoint.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.url = reverse('access_token')
+
+    def _password_grant(self, **overrides):
+        """
+        Request a token with the password grant, using valid credentials unless overridden.
+        """
+        return self.client.post(self.url, {
+            'grant_type': 'password',
+            'client_id': self.dot_app.client_id,
+            'username': self.user.username,
+            'password': self.TEST_PASSWORD,
+            **overrides,
+        })
+
+    def _web_login(self, password):
+        """
+        Log in through the login view rather than the access token endpoint.
+        """
+        return self.client.post(reverse('login_api'), {'email': self.user.email, 'password': password})
+
+    def _lock_user(self):
+        """
+        Lock the user out without going through the endpoint.
+        """
+        for _ in range(3):
+            LoginFailures.increment_lockout_counter(self.user)
+        assert LoginFailures.is_user_locked_out(self.user)
+
+    def _assert_invalid_grant(self, response):
+        """
+        Assert that the response is the generic error for bad credentials.
+        """
+        assert response.status_code == 400
+        assert response.json() == {
+            'error': 'invalid_grant',
+            'error_description': 'Invalid credentials given.',
+        }
+
+    def test_lockout(self):
+        for _ in range(3):
+            self._assert_invalid_grant(self._password_grant(password='wrong'))
+        assert LoginFailures.is_user_locked_out(self.user)
+
+        # The response reveals neither the lockout nor that the password was correct.
+        self._assert_invalid_grant(self._password_grant())
+        self._assert_invalid_grant(self._password_grant(username=self.user.email))
+        self._assert_invalid_grant(self._password_grant(token_type='jwt'))
+        assert not dot_models.AccessToken.objects.filter(user=self.user).exists()
+
+    def test_token_issued_after_unlock(self):
+        self._lock_user()
+        self._assert_invalid_grant(self._password_grant())
+        LoginFailures.clear_lockout_counter(self.user)
+        response = self._password_grant()
+        assert response.status_code == 200
+        assert 'access_token' in response.json()
+
+    def test_lockout_applies_across_clients(self):
+        for _ in range(3):
+            self._password_grant(password='wrong')
+        self._assert_invalid_grant(self._password_grant(client_id=self.restricted_dot_app.client_id))
+
+    def test_endpoint_failures_lock_web_login(self):
+        for _ in range(3):
+            self._password_grant(password='wrong')
+        response = self._web_login(self.TEST_PASSWORD)
+        assert response.status_code == 400
+        assert response.json()['error_code'] == 'account-locked-out'
+
+    def test_web_login_failures_lock_endpoint(self):
+        for _ in range(3):
+            assert self._web_login('wrong').status_code == 400
+        self._assert_invalid_grant(self._password_grant())
+
+    def test_client_without_password_grant_cannot_probe_passwords(self):
+        """
+        A client that isn't allowed the password grant can't tell whether a password is correct,
+        and can't change the user's failure count.
+        """
+        app = self.dot_adapter.create_public_client(
+            name='test authorization code application',
+            user=self.user,
+            redirect_uri=DUMMY_REDIRECT_URL,
+            client_id='dot-auth-code-app-client-id',
+            grant_type=dot_models.Application.GRANT_AUTHORIZATION_CODE,
+        )
+        for _ in range(2):
+            self._password_grant(password='wrong')
+
+        self._assert_invalid_grant(self._password_grant(client_id=app.client_id))
+        self._assert_invalid_grant(self._password_grant(password='wrong', client_id=app.client_id))
+        # The correct password didn't clear the counter, and the wrong one didn't add to it.
+        assert LoginFailures.objects.get(user=self.user).failure_count == 2
+
+    def test_invalid_client_is_not_counted(self):
+        response = self._password_grant(password='wrong', client_id='unknown')
+        assert response.status_code == 401
+        assert response.json()['error'] == 'invalid_client'
+        assert not LoginFailures.objects.exists()
+
+    def test_missing_credentials_are_not_counted(self):
+        for overrides in ({'password': ''}, {'username': ''}):
+            response = self._password_grant(**overrides)
+            assert response.status_code == 400
+            assert response.json()['error'] == 'invalid_request'
+        assert not LoginFailures.objects.exists()
+
+    def test_refresh_token_grant_is_unaffected(self):
+        refresh_token = self._password_grant().json()['refresh_token']
+        self._lock_user()
+        response = self.client.post(self.url, {
+            'grant_type': 'refresh_token',
+            'client_id': self.dot_app.client_id,
+            'refresh_token': refresh_token,
+        })
+        assert response.status_code == 200
+        assert LoginFailures.is_user_locked_out(self.user)
+
+    def test_client_credentials_grant_is_unaffected(self):
+        app = self.dot_adapter.create_confidential_client(
+            name='test client credentials application',
+            user=self.user,
+            redirect_uri=DUMMY_REDIRECT_URL,
+            client_id='dot-client-credentials-app-client-id',
+            authorization_grant_type=dot_models.Application.GRANT_CLIENT_CREDENTIALS,
+        )
+        self._lock_user()
+        response = self.client.post(self.url, {
+            'grant_type': 'client_credentials',
+            'client_id': app.client_id,
+            'client_secret': app.client_secret,
+        })
+        assert response.status_code == 200
+        assert LoginFailures.is_user_locked_out(self.user)
+
+    def test_feature_disabled(self):
+        with patch.dict(settings.FEATURES, {'ENABLE_MAX_FAILED_LOGIN_ATTEMPTS': False}):
+            for _ in range(4):
+                self._assert_invalid_grant(self._password_grant(password='wrong'))
+            assert self._password_grant().status_code == 200
+        assert not LoginFailures.objects.exists()
 
 
 @ddt.ddt
