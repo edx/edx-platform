@@ -6,6 +6,7 @@ Dashboard view and supporting methods
 import datetime
 import logging
 from collections import defaultdict
+from urllib.parse import urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
@@ -503,6 +504,23 @@ def check_for_unacknowledged_notices(context):
     return notice_url
 
 
+def _learner_home_redirect_url(request):
+    """
+    Return the learner home MFE URL with the incoming query string appended.
+
+    Keeps parameters such as analytics linkers (``_gl``) and campaign tags (``utm_*``) that
+    would otherwise be lost in the redirect. The query string is passed through as-is and
+    merged with any query string already in the setting.
+    """
+    url = settings.LEARNER_HOME_MICROFRONTEND_URL
+    incoming_query = request.META.get('QUERY_STRING', '')
+    if not incoming_query:
+        return url
+    scheme, netloc, path, query, fragment = urlsplit(url)
+    query = f'{query}&{incoming_query}' if query else incoming_query
+    return urlunsplit((scheme, netloc, path, query, fragment))
+
+
 @login_required
 @ensure_csrf_cookie
 @add_maintenance_banner
@@ -526,7 +544,7 @@ def student_dashboard(request):  # lint-amnesty, pylint: disable=too-many-statem
         return redirect(settings.ACCOUNT_MICROFRONTEND_URL)
 
     if learner_home_mfe_enabled():
-        return redirect(settings.LEARNER_HOME_MICROFRONTEND_URL)
+        return redirect(_learner_home_redirect_url(request))
 
     platform_name = configuration_helpers.get_value("platform_name", settings.PLATFORM_NAME)
 
